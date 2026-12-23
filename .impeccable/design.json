@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "name": "Bauhaus Catalogue",
+  "mode": "operate",
+  "seedReference": "seed:5d5f5b995bb66714",
+  "fonts": {
+    "sans": "Schibsted Grotesk",
+    "mono": "Chivo Mono",
+    "selfHosted": true
+  },
+  "palette": {
+    "shellBg": "#1a2433",
+    "shellText": "#f3f1ec",
+    "canvasBg": "#f6f5f1",
+    "panelBg": "#fbfaf7",
+    "rulerBg": "#ebe9e2",
+    "borderSubtle": "#dfdcd3",
+    "inkPrimary": "#171d26",
+    "accent": "#1e4fa3",
+    "error": "#c83e2b",
+    "warn": "#9b6108",
+    "pass": "#21614c"
+  },
+  "zones": {
+    "public": "#1e4fa3",
+    "private": "#5a468c",
+    "service": "#9b6108",
+    "circulation": "#434d5c",
+    "exterior": "#21614c"
+  }
+}

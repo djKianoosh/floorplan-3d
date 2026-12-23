@@ -1,25 +1,19 @@
-# 系统文件
-.DS_Store
-Thumbs.db
-desktop.ini
-
-# 编辑器 / IDE
-.idea/
-.vscode/
-*.swp
-*~
-
-# 依赖与构建产物（如以后引入）
+# Dependencies
 node_modules/
+
+# Build outputs
 dist/
-build/
+*.tsbuildinfo
 
-# 日志与临时文件
-*.log
-npm-debug.log*
-.cache/
-tmp/
-
-# 环境变量
+# Local env and OS files
+.DS_Store
 .env
 .env.*
+*.log
+
+# Impeccable runtime artifacts (do NOT blanket-ignore .impeccable/)
+.impeccable/review/
+.impeccable/mocks/
+.impeccable/questions/
+.impeccable/hook.cache.json
+.impeccable/config.local.json

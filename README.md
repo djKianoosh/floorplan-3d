@@ -1,89 +1,72 @@
-# 户型装修设计
+# Plinth — Agent-Native 2D/3D Floorplan Studio
 
-中文 | [English](README.en.md)
+A clean-room, zero-backend, zero-CDN **2D-to-3D floorplan studio** built to run statically on **GitHub Pages**. Draw walls, rooms, doors, windows, and furniture from scratch — or have a vision/coding agent turn photos, sketches, or text briefs into a JSON layout you can import, audit, refine in 2D, and walk through in real-time 3D.
 
-纯前端的户型装修设计工具：在 2D 平面图上摆放家具、拆改墙体、测量尺寸，一键切换到 Three.js 3D 场景，可以鸟瞰，也可以第一人称漫游。整个应用就是一个 `index.html`，无需构建，打开即用。
+## Highlights
 
-## 功能
+- **Trustworthy by construction**: Strict CSP in `index.html`, zero external CDN scripts/fonts/textures at runtime (self-hosted `Schibsted Grotesk` & `Chivo Mono` variable `.woff2` fonts + procedural Three.js canvas PBR textures), strict Zod schema validation, recursive prototype-pollution stripping, and XML-escaped SVG exports.
+- **2D Architectural Drafting (`Canvas2D`)**: Walls, room boxes, doors, windows, sliding doors, archways, tape measure, split/remove walls, zoom-adaptive metric/imperial rulers with synchronized zone chips, perimeter dimension chains, 9 floor material patterns, and 42 architectural furniture glyphs across 6 categories.
+- **Live 3D Walkthrough (`Scene3D`)**: Instant `2D / Split / 3D` switching with a draggable divider, full/cutaway/x-ray wall modes, animated hinged/sliding doors (click or press `E`), multi-part procedural 3D meshes for all 42 furniture items, orbit fly-to-room transitions, first-person `WASD` walkthrough with wall collision sliding, solar time-of-day slider (`06:00–21:00`), and evening interior lamps.
+- **Spatial Audit & Material Takeoff**: Automated planar room cycle detection, watertight perimeter check, IRC R304 minimum room area/span, IRC R303/R310 sleeping room egress/glazing ratio (`>= 8%`), OBB furniture collision checks, modular grid verification, and room/material takeoffs with illustrative AACE Class 4 cost bands.
+- **Agent-to-UI Workflow**: Built-in **Agent Studio** sheet with copy-ready prompts (photos/sketches, text brief, or iterate on current plan), forgiving auto-healing importer supporting 3 dialects (`plinth.plan.v1`, `roomBoxes` shorthand in ft or m, and `cad-spec-v1`), plus standalone CLI tools.
+- **Live Metric / Imperial Toggle**: Switch cleanly between `ft' in"` / `sq ft` and `m` / `mm` / `m²` everywhere.
+- **Exports**: Canonical `.plan.json`, layered standalone architectural `.svg`, `.png` sheet, and 3D `.png` snapshot.
 
-**2D 平面布置**
-- 按原始户型 1:60 / 1:100 比例显示，尺寸单位 mm
-- 从左侧家具库拖入 60 余种家具家电（卧室、客厅、餐厨、卫浴、家电、书房休闲）
-- 拖动移动、旋转（Shift 自由角度）、调整尺寸，贴墙自动吸附
-- 测量工具（靠近墙面自动吸附，Shift 锁定水平 / 垂直）
-- 拆改非承重墙，承重墙单独标示
-- 图层开关：尺寸标注、房间名、家具、网格、承重墙
-
-**3D 场景**
-- 鸟瞰、斜视、俯视多种视角，点击房间列表可飞到对应房间
-- 漫游模式：桌面端 WASD + 鼠标，触屏设备用虚拟摇杆，可以点门开关
-- 全高墙 / 剖切墙切换，日照时间滑块，夜景灯光
-- 精细家具模型：柜门分缝与拉手、软包床头、带环境反射的金属与陶瓷材质等
-- 在 3D 中也能选中、拖动家具，与 2D 方案实时同步
-
-**方案与统计**
-- 房间面积与套内使用面积自动统计
-- 为每个房间更换地面材料（木地板、地砖、大理石、水磨石、地毯等），按面积加 5% 损耗估算造价
-- 撤销 / 重做，方案自动保存在浏览器本地
-- 中文 / English 界面切换（顶栏右侧按钮，默认中文，选择会记住）
-- 导出 PNG 图片，导出 / 导入方案 JSON
-
-## 快速开始
+## Quick Start
 
 ```bash
-git clone <仓库地址>
-cd <仓库目录>
+npm install
+npm run dev
 ```
 
-然后直接用浏览器打开 `index.html`。也可以起一个本地静态服务器：
+Verify and build the static bundle (`dist/`):
 
 ```bash
-python3 -m http.server 8000
-# 访问 http://localhost:8000
+npm run typecheck
+npm run test
+npm run build
 ```
 
-> Three.js 通过 jsDelivr CDN 加载，首次打开 3D 场景需要联网。
+## Agent-to-UI Workflow
 
-## 快捷键
+### Option A: Use Any Chat or Vision Agent (Browser UI)
+1. Click **Agent Studio** in the top bar → **Agent Prompt**.
+2. Choose **Photos / Sketches**, **Text Description**, or **Modify Current Plan** and copy the prompt.
+3. Paste the prompt (plus any inspiration photos or sketches) into your agent.
+4. Switch back to **Import Layout**, paste the agent's JSON (raw or markdown-fenced), inspect the preview & auto-heal report, and click **Load as New Plan** or **Replace Current Plan**.
 
-| 按键 | 作用 |
-| --- | --- |
-| `T` | 切换 2D / 3D |
-| `V` / `M` / `X` | 选择 / 测量 / 拆改墙体 |
-| `R` / `Shift+R` | 选中家具顺时针 / 逆时针旋转 90° |
-| `Delete` / `Backspace` | 删除选中家具 |
-| `Ctrl/⌘ + D` | 复制选中家具 |
-| `Ctrl/⌘ + Z`，`Ctrl/⌘ + Shift + Z` | 撤销，重做 |
-| `F` | 适应窗口 |
-| `+` / `-` | 放大 / 缩小 |
-| `[` / `]` | 展开 / 收起左侧家具库、右侧面板 |
-| `Shift + F` | 全屏 |
-| `Esc` | 取消当前操作 |
-| 漫游：`WASD` / 方向键，`Shift`，`E` | 移动，快走，开关门 |
+### Option B: Offline Validator CLI
+```bash
+# Validate and auto-heal an agent-generated file (supports plinth.plan.v1, roomBoxes, cad-spec-v1)
+node scripts/validate-plan.mjs agent/examples/artist-studio-loft.plan.json
+```
 
-## 技术栈
+See [agent/AGENT_SYSTEM_PROMPT.md](agent/AGENT_SYSTEM_PROMPT.md) and [public/schema/plinth-plan-v1.schema.json](public/schema/plinth-plan-v1.schema.json) for full schema specs.
 
-- 原生 HTML / CSS / JavaScript，无框架、无构建步骤
-- 2D 平面图用 SVG 绘制
-- 3D 场景用 [Three.js](https://threejs.org/) r160（OrbitControls、PointerLockControls、RoundedBoxGeometry、RoomEnvironment、CSS2DRenderer）
-- 数据保存在 `localStorage`
+## Keyboard Shortcuts
 
-## 自定义户型
+| Key | Action |
+| :--- | :--- |
+| `V` / `W` / `B` / `D` / `N` / `M` / `X` | Select / Wall / Room Box / Door / Window / Measure / Split |
+| `T` | Cycle wall thickness preset |
+| `R` / `Shift+R` | Rotate selected furniture `±15°` |
+| `Delete` / `Backspace` | Delete selected element |
+| `⌘/Ctrl + D` | Duplicate selected furniture |
+| `⌘/Ctrl + Z` / `⌘/Ctrl + ⇧ + Z` | Undo / Redo |
+| `F` | Fit floorplan to viewport |
+| `[` / `]` | Toggle Furniture Library / Inspector |
+| `?` | Open shortcut cheat sheet |
+| `Esc` | Cancel tool / close dialog / exit 3D walk |
+| `WASD` / `E` (3D Walk) | Move / toggle nearest door |
 
-户型数据写在 `index.html` 里：
+## GitHub Pages Deployment
 
-- `ROOMS`：房间多边形、名称、默认地面材料
-- `WALLS` / `WINS`：墙体与窗洞
-- `MATS`：地面材料名称与单价
-- `LIB`：家具库（类型、名称、默认尺寸、颜色）
-- `buildFurniture()`：各类家具的 3D 模型
+The repo ships with `.github/workflows/deploy-pages.yml` and Vite configured with `base: './'`. Push to `master` or `main` and enable **Settings → Pages → Source: GitHub Actions**.
 
-改这些数据就能换成自己的户型。
+## Notes on Estimates & Starter Templates
 
-## 社交媒体
+Built-in starter templates (*Courtyard Studio Loft*, *2-Bedroom Modern Apartment*, *Resilient Coastal Villa*) and all material unit prices / cost bands are **synthetic illustrative data** for planning and layout exploration — not live supplier quotes or stamped structural engineering documents.
 
-- X（Twitter）：[@akokoi1](https://x.com/akokoi1)
+## License
 
-## 许可协议
-
-[MIT](LICENSE)
+MIT — see [LICENSE](LICENSE).
