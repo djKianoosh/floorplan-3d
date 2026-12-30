@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { auditFloorplan, computeTakeoff } from '../src/engine/audit';
-import { clonePlan, type PlinthPlan } from '../src/schema/plan';
+import { clonePlan, getPlanLevels, type PlinthPlan } from '../src/schema/plan';
 import { STARTER_PLANS, createBlankPlan } from '../src/templates/presets';
 
 function makeSimpleRectPlan(): PlinthPlan {
@@ -34,6 +34,8 @@ function makeSimpleRectPlan(): PlinthPlan {
       },
     ],
     furniture: [],
+    stairs: [],
+    voids: [],
     measurements: [],
   };
 }
@@ -128,7 +130,8 @@ describe('auditFloorplan & computeTakeoff', () => {
   it('computes accurate takeoff quantities and AACE Class 4 cost band on STARTER_PLANS', () => {
     for (const plan of STARTER_PLANS) {
       const takeoff = computeTakeoff(plan);
-      expect(takeoff.rows.length).toBe(plan.rooms.length);
+      const expectedRooms = getPlanLevels(plan).reduce((sum, lvl) => sum + lvl.rooms.length, 0);
+      expect(takeoff.rows.length).toBe(expectedRooms);
       expect(takeoff.netAreaSqm).toBeGreaterThan(50);
       expect(takeoff.wallFootprintSqm).toBeGreaterThan(1);
       expect(takeoff.grossAreaSqm).toBeCloseTo(takeoff.netAreaSqm + takeoff.wallFootprintSqm, 6);

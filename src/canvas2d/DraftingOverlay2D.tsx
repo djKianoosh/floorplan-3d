@@ -2,6 +2,7 @@ import React from 'react';
 import { getFurnitureSpec } from '../catalog/furniture';
 import type {
   DraftingTool,
+  FloorVoid,
   FurnitureCatalogId,
   FurnitureItem,
   MeasurementLine,
@@ -9,6 +10,7 @@ import type {
   Point2D,
   Room,
   SelectionTarget,
+  StairRun,
   UnitSystem,
   WallSegment,
 } from '../schema/plan';
@@ -17,8 +19,12 @@ import {
   obbCorners,
   openingSwingArcPath,
   openingWorldEndpoints,
+  pointInPolygon,
   segmentLength,
+  type Bounds2D,
 } from '../engine/geometry';
+import { getStairLayout2D } from '../engine/exportSvg';
+import type { CutFillAnalysis } from '../engine/sitePlacement';
 import type { SnapResult } from '../engine/snapping';
 import { formatArea, formatLength } from '../engine/units';
 import { FurnitureGlyph2D } from './FurnitureGlyph2D';
@@ -46,10 +52,14 @@ export interface DraftingOverlay2DProps {
   openings: Opening[];
   rooms: Room[];
   furniture: FurnitureItem[];
+  stairs?: StairRun[];
+  voids?: FloorVoid[];
   measurements: MeasurementLine[];
   wallThicknessM: number;
+  storyHeightM?: number;
   wallChain: Point2D[];
   roomBoxStart: Point2D | null;
+  voidBoxStart?: Point2D | null;
   measureStart: Point2D | null;
   snapResult: SnapResult | null;
   openingPreview: OpeningHoverPreview | null;
@@ -57,9 +67,13 @@ export interface DraftingOverlay2DProps {
   pendingFurnitureId: FurnitureCatalogId | null;
   furnitureGuideLine: [Point2D, Point2D] | null;
   focusHighlight: { x: number; y: number; active: boolean } | null;
+  sitePadBox?: Bounds2D | null;
+  sitePadRotationDeg?: number;
   onWallEndpointDown?: (wallId: string, end: 'start' | 'end', e: React.PointerEvent) => void;
   onFurnitureResizeDown?: (item: FurnitureItem, corner: FurnitureCorner, e: React.PointerEvent) => void;
   onFurnitureRotateDown?: (item: FurnitureItem, e: React.PointerEvent) => void;
+  onStairRotateDown?: (stair: StairRun, e: React.PointerEvent) => void;
+  onSitePadRotateDown?: (e: React.PointerEvent) => void;
 }
 
 function PillTag({
@@ -73,7 +87,7 @@ function PillTag({
   y: number;
   text: string;
   inv: number;
-  tone?: 'accent' | 'measure' | 'dark';
+  tone?: 'accent' | 'measure' | 'dark' | 'error' | 'pass';
 }) {
   const w = Math.max(44, text.length * 6.8 + 14) * inv;
   const h = 20 * inv;
@@ -82,19 +96,31 @@ function PillTag({
       ? '#fcf3e3'
       : tone === 'dark'
         ? '#1a2433'
-        : '#fbfaf7';
+        : tone === 'error'
+          ? '#fbeae7'
+          : tone === 'pass'
+            ? '#e7f3ee'
+            : '#fbfaf7';
   const stroke =
     tone === 'measure'
       ? '#a86c10'
       : tone === 'dark'
         ? '#1a2433'
-        : '#1e4fa3';
+        : tone === 'error'
+          ? '#c83e2b'
+          : tone === 'pass'
+            ? '#21614c'
+            : '#1e4fa3';
   const color =
     tone === 'measure'
       ? '#9b6108'
       : tone === 'dark'
         ? '#ffffff'
-        : '#1e4fa3';
+        : tone === 'error'
+          ? '#c83e2b'
+          : tone === 'pass'
+            ? '#21614c'
+            : '#1e4fa3';
 
   return (
     <g transform={`translate(${x}, ${y})`} style={{ pointerEvents: 'none' }}>
@@ -123,6 +149,104 @@ function PillTag({
   );
 }
 
+export interface SiteCutFillOverlay2DProps {
+  pxPerM: number;
+  units: UnitSystem;
+  analysis: CutFillAnalysis;
+  buildablePolygon: Point2D[];
+  showAllCorners: boolean;
+}
+
+/**
+ * Renders live corner Cut/Fill/Outside chips and setback violation markers in site coordinates.
+ */
+export const SiteCutFillOverlay2D: React.FC<SiteCutFillOverlay2DProps> = ({
+  pxPerM,
+  units,
+  analysis,
+  buildablePolygon,
+  showAllCorners,
+}) => {
+  const inv = 1 / Math.max(2.5, pxPerM);
+  const samples = analysis.cornerSamples;
+  if (samples.length === 0) return null;
+
+  let cx = 0;
+  let cy = 0;
+  for (const s of samples) {
+    cx += s.pointSite[0];
+    cy += s.pointSite[1];
+  }
+  cx /= samples.length;
+  cy /= samples.length;
+
+  return (
+    <g id="site-cutfill-overlay" style={{ pointerEvents: 'none' }}>
+      {analysis.setbackViolations.map((v, idx) => (
+        <circle
+          key={`sv-${v.wallId}-${idx}`}
+          cx={v.pointSite[0]}
+          cy={v.pointSite[1]}
+          r={6 * inv}
+          fill="rgba(200, 62, 43, 0.2)"
+          stroke="#c83e2b"
+          strokeWidth={1.8 * inv}
+        />
+      ))}
+
+      {samples.map((sample) => {
+        const isOutside =
+          buildablePolygon.length >= 3 &&
+          !pointInPolygon(sample.pointSite, buildablePolygon);
+        if (!showAllCorners && !isOutside) return null;
+
+        const dx = sample.pointSite[0] - cx;
+        const dy = sample.pointSite[1] - cy;
+        const dist = Math.hypot(dx, dy) || 1;
+        const ox = sample.pointSite[0] + (dx / dist) * 28 * inv;
+        const oy = sample.pointSite[1] + (dy / dist) * 22 * inv;
+
+        let text: string;
+        let tone: 'accent' | 'measure' | 'error' | 'pass';
+        if (isOutside) {
+          text = 'OUTSIDE';
+          tone = 'error';
+        } else if (sample.deltaM > 0.03) {
+          text = `CUT ${formatLength(sample.deltaM, units, { compact: true })}`;
+          tone = 'measure';
+        } else if (sample.deltaM < -0.03) {
+          text = `FILL ${formatLength(-sample.deltaM, units, { compact: true })}`;
+          tone = 'accent';
+        } else {
+          text = 'GRADE 0';
+          tone = 'pass';
+        }
+
+        return (
+          <g key={`cf-${sample.label}`}>
+            <line
+              x1={sample.pointSite[0]}
+              y1={sample.pointSite[1]}
+              x2={ox}
+              y2={oy}
+              stroke={isOutside ? '#c83e2b' : '#43536b'}
+              strokeWidth={1 * inv}
+              strokeDasharray={`${2.5 * inv} ${2 * inv}`}
+            />
+            <circle
+              cx={sample.pointSite[0]}
+              cy={sample.pointSite[1]}
+              r={3.2 * inv}
+              fill={isOutside ? '#c83e2b' : '#1a2433'}
+            />
+            <PillTag x={ox} y={oy} text={text} inv={inv} tone={tone} />
+          </g>
+        );
+      })}
+    </g>
+  );
+};
+
 export const DraftingOverlay2D: React.FC<DraftingOverlay2DProps> = ({
   pxPerM,
   units,
@@ -132,10 +256,14 @@ export const DraftingOverlay2D: React.FC<DraftingOverlay2DProps> = ({
   openings,
   rooms,
   furniture,
+  stairs = [],
+  voids = [],
   measurements,
   wallThicknessM,
+  storyHeightM = 2.95,
   wallChain,
   roomBoxStart,
+  voidBoxStart = null,
   measureStart,
   snapResult,
   openingPreview,
@@ -143,11 +271,15 @@ export const DraftingOverlay2D: React.FC<DraftingOverlay2DProps> = ({
   pendingFurnitureId,
   furnitureGuideLine,
   focusHighlight,
+  sitePadBox = null,
+  sitePadRotationDeg = 0,
   onWallEndpointDown,
   onFurnitureResizeDown,
   onFurnitureRotateDown,
+  onStairRotateDown,
+  onSitePadRotateDown,
 }) => {
-  const inv = 1 / Math.max(10, pxPerM);
+  const inv = 1 / Math.max(2.5, pxPerM);
 
   const selectedWall =
     selection?.kind === 'wall'
@@ -164,6 +296,14 @@ export const DraftingOverlay2D: React.FC<DraftingOverlay2DProps> = ({
   const selectedFurniture =
     selection?.kind === 'furniture'
       ? furniture.find((f) => f.id === selection.id) ?? null
+      : null;
+  const selectedStair =
+    selection?.kind === 'stair'
+      ? stairs.find((s) => s.id === selection.id) ?? null
+      : null;
+  const selectedVoid =
+    selection?.kind === 'void'
+      ? voids.find((v) => v.id === selection.id) ?? null
       : null;
   const selectedMeasure =
     selection?.kind === 'measurement'
@@ -184,6 +324,32 @@ export const DraftingOverlay2D: React.FC<DraftingOverlay2DProps> = ({
           strokeDasharray={`${6 * inv} ${4 * inv}`}
           style={{ pointerEvents: 'none' }}
         />
+      )}
+
+      {/* 1b. Selected Slab Void Highlight */}
+      {selectedVoid && (
+        <g style={{ pointerEvents: 'none' }}>
+          <polygon
+            points={selectedVoid.polygon.map(([x, y]) => `${x},${y}`).join(' ')}
+            fill="rgba(30, 79, 163, 0.1)"
+            stroke="#1e4fa3"
+            strokeWidth={2 * inv}
+            strokeDasharray={`${5 * inv} ${3 * inv}`}
+          />
+          {selectedVoid.polygon.map(([vx, vy], idx) => (
+            <rect
+              key={`svx-${idx}`}
+              x={vx - 3.5 * inv}
+              y={vy - 3.5 * inv}
+              width={7 * inv}
+              height={7 * inv}
+              rx={1 * inv}
+              fill="#ffffff"
+              stroke="#1e4fa3"
+              strokeWidth={1.6 * inv}
+            />
+          ))}
+        </g>
       )}
 
       {/* 2. Selected Wall Highlight + Draggable Endpoint Handles */}
@@ -332,6 +498,54 @@ export const DraftingOverlay2D: React.FC<DraftingOverlay2DProps> = ({
           );
         })()}
 
+      {/* 4b. Selected Stair Keyline + Rotation Handle */}
+      {selectedStair &&
+        (() => {
+          const layout = getStairLayout2D(selectedStair);
+          const hw = layout.totalW / 2;
+          const hd = layout.totalD / 2;
+          const rotStemLen = 22 * inv;
+          return (
+            <g
+              transform={`translate(${selectedStair.x}, ${selectedStair.y}) rotate(${-selectedStair.rotationDeg})`}
+            >
+              <rect
+                x={-hw - 3 * inv}
+                y={-hd - 3 * inv}
+                width={layout.totalW + 6 * inv}
+                height={layout.totalD + 6 * inv}
+                fill="none"
+                stroke="#1e4fa3"
+                strokeWidth={1.6 * inv}
+                strokeDasharray={`${4 * inv} ${2.5 * inv}`}
+                style={{ pointerEvents: 'none' }}
+              />
+              <line
+                x1={0}
+                y1={-hd - 3 * inv}
+                x2={0}
+                y2={-hd - rotStemLen}
+                stroke="#1e4fa3"
+                strokeWidth={1.4 * inv}
+                style={{ pointerEvents: 'none' }}
+              />
+              <circle
+                cx={0}
+                cy={-hd - rotStemLen}
+                r={5 * inv}
+                fill="#1e4fa3"
+                stroke="#ffffff"
+                strokeWidth={1.5 * inv}
+                style={{ cursor: 'grab' }}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onStairRotateDown?.(selectedStair, e);
+                }}
+              />
+            </g>
+          );
+        })()}
+
       {/* 5. Selected Measurement */}
       {selectedMeasure && (
         <g style={{ pointerEvents: 'none' }}>
@@ -468,6 +682,121 @@ export const DraftingOverlay2D: React.FC<DraftingOverlay2DProps> = ({
         </g>
       )}
 
+      {/* 7b. Slab Void Drag Ghost */}
+      {activeTool === 'void' && voidBoxStart && ghostPt && (
+        <g style={{ pointerEvents: 'none' }}>
+          {(() => {
+            const minX = Math.min(voidBoxStart[0], ghostPt[0]);
+            const minY = Math.min(voidBoxStart[1], ghostPt[1]);
+            const w = Math.abs(ghostPt[0] - voidBoxStart[0]);
+            const h = Math.abs(ghostPt[1] - voidBoxStart[1]);
+            return (
+              <>
+                <rect
+                  x={minX}
+                  y={minY}
+                  width={w}
+                  height={h}
+                  fill="url(#plinth-void-hatch)"
+                  stroke="#1e4fa3"
+                  strokeWidth={1.8 * inv}
+                  strokeDasharray={`${5 * inv} ${3 * inv}`}
+                />
+                {w > 0.2 && h > 0.2 && (
+                  <>
+                    <line
+                      x1={minX}
+                      y1={minY}
+                      x2={minX + w}
+                      y2={minY + h}
+                      stroke="#1e4fa3"
+                      strokeWidth={0.9 * inv}
+                      strokeOpacity={0.5}
+                      strokeDasharray={`${4 * inv} ${3 * inv}`}
+                    />
+                    <line
+                      x1={minX + w}
+                      y1={minY}
+                      x2={minX}
+                      y2={minY + h}
+                      stroke="#1e4fa3"
+                      strokeWidth={0.9 * inv}
+                      strokeOpacity={0.5}
+                      strokeDasharray={`${4 * inv} ${3 * inv}`}
+                    />
+                    <PillTag
+                      x={minX + w / 2}
+                      y={minY + h / 2}
+                      text={`VOID · ${formatLength(w, units)} × ${formatLength(h, units)}`}
+                      inv={inv}
+                    />
+                  </>
+                )}
+              </>
+            );
+          })()}
+        </g>
+      )}
+
+      {/* 7c. Stair Placement Ghost */}
+      {activeTool === 'stair' && ghostPt && !pendingFurnitureId && (
+        <g
+          transform={`translate(${ghostPt[0]}, ${ghostPt[1]})`}
+          opacity={0.72}
+          style={{ pointerEvents: 'none' }}
+        >
+          {(() => {
+            const L = 3.6;
+            const w = 1.0;
+            const risers = 16;
+            const lines: React.ReactNode[] = [];
+            for (let i = 1; i < risers; i++) {
+              const x = -L / 2 + (i / risers) * L;
+              lines.push(
+                <line
+                  key={`sg-${i}`}
+                  x1={x}
+                  y1={-w / 2}
+                  x2={x}
+                  y2={w / 2}
+                  stroke="#1e4fa3"
+                  strokeWidth={0.9 * inv}
+                />,
+              );
+            }
+            return (
+              <>
+                <rect
+                  x={-L / 2}
+                  y={-w / 2}
+                  width={L}
+                  height={w}
+                  fill="rgba(30, 79, 163, 0.1)"
+                  stroke="#1e4fa3"
+                  strokeWidth={1.6 * inv}
+                  strokeDasharray={`${5 * inv} ${3 * inv}`}
+                />
+                {lines}
+                <line
+                  x1={-L * 0.35}
+                  y1={0}
+                  x2={L * 0.35}
+                  y2={0}
+                  stroke="#1e4fa3"
+                  strokeWidth={1.6 * inv}
+                />
+                <PillTag
+                  x={0}
+                  y={-w / 2 - 16 * inv}
+                  text={`16R · ${formatLength(storyHeightM, units, { compact: true })}`}
+                  inv={inv}
+                />
+              </>
+            );
+          })()}
+        </g>
+      )}
+
       {/* 8. Door / Window Hover Preview */}
       {(activeTool === 'door' || activeTool === 'window') && openingPreview && (
         <g style={{ pointerEvents: 'none' }}>
@@ -591,6 +920,76 @@ export const DraftingOverlay2D: React.FC<DraftingOverlay2DProps> = ({
         </g>
       )}
 
+      {/* 10b. Site-Pad Envelope + Circular Rotation Handle */}
+      {activeTool === 'site-pad' && sitePadBox && (
+        <g>
+          {(() => {
+            const pad = 6 * inv;
+            const x = sitePadBox.minX - pad;
+            const y = sitePadBox.minY - pad;
+            const w = sitePadBox.width + pad * 2;
+            const h = sitePadBox.height + pad * 2;
+            const cx = sitePadBox.minX + sitePadBox.width / 2;
+            const handleY = y - 28 * inv;
+            return (
+              <>
+                <rect
+                  x={x}
+                  y={y}
+                  width={w}
+                  height={h}
+                  rx={3 * inv}
+                  fill="rgba(30, 79, 163, 0.04)"
+                  stroke="#1e4fa3"
+                  strokeWidth={1.8 * inv}
+                  strokeDasharray={`${6 * inv} ${4 * inv}`}
+                  style={{ pointerEvents: 'none' }}
+                />
+                <line
+                  x1={cx}
+                  y1={y}
+                  x2={cx}
+                  y2={handleY}
+                  stroke="#1e4fa3"
+                  strokeWidth={1.5 * inv}
+                  style={{ pointerEvents: 'none' }}
+                />
+                <circle
+                  cx={cx}
+                  cy={handleY}
+                  r={7.5 * inv}
+                  fill="#1e4fa3"
+                  stroke="#ffffff"
+                  strokeWidth={1.8 * inv}
+                  style={{ cursor: 'grab' }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onSitePadRotateDown?.(e);
+                  }}
+                />
+                <circle
+                  cx={cx}
+                  cy={handleY}
+                  r={3.2 * inv}
+                  fill="none"
+                  stroke="#ffffff"
+                  strokeWidth={1.3 * inv}
+                  strokeDasharray={`${14 * inv} ${6 * inv}`}
+                  style={{ pointerEvents: 'none' }}
+                />
+                <PillTag
+                  x={cx}
+                  y={handleY - 18 * inv}
+                  text={`PAD ${Math.round(sitePadRotationDeg)}°`}
+                  inv={inv}
+                  tone="dark"
+                />
+              </>
+            );
+          })()}
+        </g>
+      )}
+
       {/* 11. Pending Furniture Placement Ghost */}
       {pendingFurnitureId && ghostPt &&
         (() => {
@@ -638,7 +1037,8 @@ export const DraftingOverlay2D: React.FC<DraftingOverlay2DProps> = ({
       {/* 13. Snap Marker & Guide */}
       {snapResult &&
         snapResult.kind !== 'none' &&
-        (activeTool !== 'select' || Boolean(pendingFurnitureId)) && (
+        (activeTool !== 'select' || Boolean(pendingFurnitureId)) &&
+        activeTool !== 'site-pad' && (
           <g style={{ pointerEvents: 'none' }}>
             {snapResult.guideLine && (
               <line

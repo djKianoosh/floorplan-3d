@@ -11,8 +11,11 @@ const TOOL_HINTS: Record<DraftingTool, string> = {
   'room-box': 'Drag diagonally to create an enclosed room with shared walls',
   door: 'Hover a wall and click to insert a hinged door',
   window: 'Hover a wall and click to insert an exterior window',
+  stair: 'Click to place a stair run · Edit rise/run & IRC check in Inspector',
+  void: 'Drag diagonally to cut a stairwell or double-height slab void',
   measure: 'Drag between two points to pin a dimension line',
   split: 'Click a wall to split it, or click an opening/fixture to remove it',
+  'site-pad': 'Drag the building footprint to position it on the site parcel',
 };
 
 const LAYER_ITEMS: ReadonlyArray<{
@@ -26,6 +29,9 @@ const LAYER_ITEMS: ReadonlyArray<{
   { key: 'furniture', label: 'Furn' },
   { key: 'clearances', label: 'Clearance' },
   { key: 'structuralHighlight', label: 'Struct' },
+  { key: 'site', label: 'Site' },
+  { key: 'contours', label: 'Topo' },
+  { key: 'onionSkin', label: 'Onion' },
 ];
 
 export const StatusBar: React.FC = () => {

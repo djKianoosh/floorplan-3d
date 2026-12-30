@@ -1,12 +1,18 @@
 import * as THREE from 'three';
 import { getFurnitureSpec } from '../catalog/furniture';
-import type {
-  FurnitureCatalogId,
-  FurnitureItem,
-  PlinthPlan,
-  SelectionTarget,
+import {
+  getActiveLevel,
+  type FurnitureCatalogId,
+  type FurnitureItem,
+  type LevelSliceMode3D,
+  type PlinthPlan,
+  type SelectionTarget,
 } from '../schema/plan';
-import { disposeObject3D, getFflAtPoint } from './wallBuilder';
+import {
+  disposeObject3D,
+  getLevelFflAtPoint,
+  getVisibleLevels,
+} from './wallBuilder';
 
 interface CachedFurnitureEntry {
   sig: string;
@@ -751,7 +757,7 @@ function createSelectionRing(w: number, d: number): THREE.LineLoop {
   return loop;
 }
 
-function buildFurnitureGroup(item: FurnitureItem): CachedFurnitureEntry {
+function buildFurnitureGroup(item: FurnitureItem, levelId: string): CachedFurnitureEntry {
   const spec = getFurnitureSpec(item.catalogId);
   const color = item.color ?? spec.defaultColor;
   const w = Math.max(0.1, item.widthM);
@@ -819,11 +825,11 @@ function buildFurnitureGroup(item: FurnitureItem): CachedFurnitureEntry {
   const builder = BUILDERS[item.catalogId];
   builder(group, ctx);
 
-  // Stamp furnitureId on every pickable child mesh for reliable raycasting
-  group.userData = { furnitureId: item.id };
+  // Stamp furnitureId & levelId on every pickable child mesh for reliable multi-level raycasting
+  group.userData = { furnitureId: item.id, levelId };
   group.traverse((child) => {
     if (child instanceof THREE.Mesh) {
-      child.userData = { furnitureId: item.id };
+      child.userData = { furnitureId: item.id, levelId };
     }
   });
 
@@ -844,7 +850,7 @@ function itemSignature(item: FurnitureItem): string {
 }
 
 /**
- * Signature-diffed furniture cache keyed by item.id.
+ * Signature-diffed furniture cache keyed by `${level.id}:${item.id}`.
  * Dragging/rotating an item updates only its transform at 60fps without rebuilding meshes.
  */
 export class FurnitureManager {
@@ -856,44 +862,77 @@ export class FurnitureManager {
     this.root.name = 'plinth-furniture';
   }
 
-  public sync(plan: PlinthPlan, selection: SelectionTarget | null, visible: boolean): void {
-    this.root.visible = visible;
+  public sync(
+    plan: PlinthPlan,
+    selection: SelectionTarget | null,
+    visible: boolean,
+    activeLevelId?: string,
+    levelSlice?: LevelSliceMode3D,
+  ): void;
+  public sync(
+    plan: PlinthPlan,
+    nightLights: boolean,
+    selection: SelectionTarget | null,
+    activeLevelId?: string,
+    levelSlice?: LevelSliceMode3D,
+  ): void;
+  public sync(
+    plan: PlinthPlan,
+    selectionOrNightLights: SelectionTarget | null | boolean,
+    visibleOrSelection: boolean | SelectionTarget | null,
+    activeLevelId?: string,
+    levelSlice: LevelSliceMode3D = 'all',
+  ): void {
+    let selection: SelectionTarget | null;
+    if (typeof selectionOrNightLights === 'boolean') {
+      this.nightLightsActive = selectionOrNightLights;
+      selection = (visibleOrSelection as SelectionTarget | null) ?? null;
+    } else {
+      selection = selectionOrNightLights;
+      this.root.visible = Boolean(visibleOrSelection);
+    }
+
+    const resolvedActiveId = activeLevelId ?? plan.activeLevelId ?? getActiveLevel(plan).id;
+    const visibleLevels = getVisibleLevels(plan, resolvedActiveId, levelSlice);
     const seen = new Set<string>();
 
-    for (const item of plan.furniture) {
-      seen.add(item.id);
-      const sig = itemSignature(item);
-      let entry = this.cache.get(item.id);
+    for (const level of visibleLevels) {
+      for (const item of level.furniture) {
+        const key = `${level.id}:${item.id}`;
+        seen.add(key);
+        const sig = itemSignature(item);
+        let entry = this.cache.get(key);
 
-      if (!entry || entry.sig !== sig) {
-        if (entry) {
-          this.root.remove(entry.group);
-          disposeObject3D(entry.group);
+        if (!entry || entry.sig !== sig) {
+          if (entry) {
+            this.root.remove(entry.group);
+            disposeObject3D(entry.group);
+          }
+          entry = buildFurnitureGroup(item, level.id);
+          this.cache.set(key, entry);
+          this.root.add(entry.group);
         }
-        entry = buildFurnitureGroup(item);
-        this.cache.set(item.id, entry);
-        this.root.add(entry.group);
-      }
 
-      const ffl = getFflAtPoint(plan, item.x, item.y);
-      entry.group.position.set(item.x, ffl, item.y);
-      entry.group.rotation.y = THREE.MathUtils.degToRad(item.rotationDeg);
-      entry.selectionRing.visible =
-        selection?.kind === 'furniture' && selection.id === item.id;
+        const ffl = getLevelFflAtPoint(level, item.x, item.y);
+        entry.group.position.set(item.x, level.elevationM + ffl, item.y);
+        entry.group.rotation.y = THREE.MathUtils.degToRad(item.rotationDeg);
+        entry.selectionRing.visible =
+          selection?.kind === 'furniture' && selection.id === item.id;
 
-      if (entry.lampLight) {
-        entry.lampLight.intensity = this.nightLightsActive ? 2.8 : 0;
-      }
-      if (entry.lampShadeMat) {
-        entry.lampShadeMat.emissiveIntensity = this.nightLightsActive ? 0.72 : 0.05;
+        if (entry.lampLight) {
+          entry.lampLight.intensity = this.nightLightsActive ? 2.8 : 0;
+        }
+        if (entry.lampShadeMat) {
+          entry.lampShadeMat.emissiveIntensity = this.nightLightsActive ? 0.72 : 0.05;
+        }
       }
     }
 
-    for (const [id, entry] of this.cache.entries()) {
-      if (!seen.has(id)) {
+    for (const [key, entry] of this.cache.entries()) {
+      if (!seen.has(key)) {
         this.root.remove(entry.group);
         disposeObject3D(entry.group);
-        this.cache.delete(id);
+        this.cache.delete(key);
       }
     }
   }

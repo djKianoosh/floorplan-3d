@@ -56,6 +56,19 @@ export type OpeningSwing = (typeof OPENING_SWINGS)[number];
 
 export const OpeningSwingSchema = z.enum(OPENING_SWINGS);
 
+export const STAIR_SHAPES = ['straight', 'l-turn', 'u-turn'] as const;
+export type StairShape = (typeof STAIR_SHAPES)[number];
+export const StairShapeSchema = z.enum(STAIR_SHAPES);
+
+export const SITE_PRESET_IDS = [
+  'flat-lot',
+  'gentle-hillside',
+  'coastal-bluff',
+  'terraced-ridge',
+] as const;
+export type SitePresetId = (typeof SITE_PRESET_IDS)[number];
+export const SitePresetIdSchema = z.enum(SITE_PRESET_IDS);
+
 export const FURNITURE_CATEGORIES = [
   'living',
   'bedroom',
@@ -135,9 +148,11 @@ const HexColorSchema = z
   .transform((v) => v.toLowerCase());
 
 const FiniteCoord = z.number().finite().min(-200).max(200);
+const SiteCoord = z.number().finite().min(-2500).max(2500);
 const PositiveDim = z.number().finite().positive().max(100);
 
 export const Point2DSchema = z.tuple([FiniteCoord, FiniteCoord]);
+export const SitePoint2DSchema = z.tuple([SiteCoord, SiteCoord]);
 export type Point2D = [number, number];
 
 /* -------------------------------------------------------------------------- */
@@ -150,6 +165,7 @@ export const WallSegmentSchema = z.object({
   end: Point2DSchema,
   thicknessM: z.number().finite().min(0.05).max(0.8),
   heightM: z.number().finite().min(0.4).max(8).optional(),
+  baseElevationM: z.number().finite().min(-10).max(20).optional(),
   structural: z.boolean().default(false),
   exterior: z.boolean().default(false),
   finishColor: HexColorSchema.optional(),
@@ -200,6 +216,120 @@ export const MeasurementLineSchema = z.object({
 });
 export type MeasurementLine = z.infer<typeof MeasurementLineSchema>;
 
+export const StairRunSchema = z.object({
+  id: z.string().min(1).max(64),
+  x: FiniteCoord,
+  y: FiniteCoord,
+  widthM: z.number().finite().min(0.7).max(4).default(1.0),
+  runLengthM: z.number().finite().min(1.0).max(12).default(3.4),
+  riseM: z.number().finite().min(0.3).max(6).default(2.95),
+  rotationDeg: z.number().finite().min(-360).max(360).default(0),
+  shape: StairShapeSchema.default('straight'),
+  riserCount: z.number().int().min(2).max(36).default(16),
+  connectsToLevelId: z.string().min(1).max(64).optional(),
+});
+export type StairRun = z.infer<typeof StairRunSchema>;
+
+export const FloorVoidSchema = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().max(80).optional(),
+  polygon: z.array(Point2DSchema).min(3).max(64),
+});
+export type FloorVoid = z.infer<typeof FloorVoidSchema>;
+
+export const FloorLevelSchema = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().min(1).max(60),
+  index: z.number().int().min(-5).max(10),
+  elevationM: z.number().finite().min(-15).max(30),
+  storyHeightM: z.number().finite().min(2.1).max(6).default(2.95),
+  slabThicknessM: z.number().finite().min(0.1).max(0.8).default(0.24),
+  walls: z.array(WallSegmentSchema).max(600),
+  openings: z.array(OpeningSchema).max(400),
+  rooms: z.array(RoomSchema).max(150),
+  furniture: z.array(FurnitureItemSchema).max(400),
+  stairs: z.array(StairRunSchema).max(40).default([]),
+  voids: z.array(FloorVoidSchema).max(40).default([]),
+});
+export type FloorLevel = z.infer<typeof FloorLevelSchema>;
+
+/* -------------------------------------------------------------------------- */
+/* Site & Topography Schemas                                                  */
+/* -------------------------------------------------------------------------- */
+
+export const ContourLineSchema = z.object({
+  id: z.string().min(1).max(64),
+  elevationM: z.number().finite().min(-500).max(5000),
+  isIndex: z.boolean().default(false),
+  points: z.array(SitePoint2DSchema).min(2).max(2000),
+});
+export type ContourLine = z.infer<typeof ContourLineSchema>;
+
+export const SiteSetbacksSchema = z.object({
+  frontM: z.number().finite().min(0).max(50).default(6),
+  rearM: z.number().finite().min(0).max(50).default(4.5),
+  sideLeftM: z.number().finite().min(0).max(50).default(3),
+  sideRightM: z.number().finite().min(0).max(50).default(3),
+  cliffBufferM: z.number().finite().min(0).max(50).default(0),
+});
+export type SiteSetbacks = z.infer<typeof SiteSetbacksSchema>;
+
+export const BuildingPlacementSchema = z.object({
+  offsetX: SiteCoord.default(0),
+  offsetY: SiteCoord.default(0),
+  rotationDeg: z.number().finite().min(-180).max(180).default(0),
+  padElevationM: z.number().finite().min(-200).max(500).default(0),
+});
+export type BuildingPlacement = z.infer<typeof BuildingPlacementSchema>;
+
+export const TerrainGridSchema = z.object({
+  cols: z.number().int().min(2).max(200),
+  rows: z.number().int().min(2).max(200),
+  minX: SiteCoord,
+  minY: SiteCoord,
+  maxX: SiteCoord,
+  maxY: SiteCoord,
+  heights: z.array(z.number().finite().min(-500).max(5000).nullable()).min(4).max(25000),
+});
+export type TerrainGrid = z.infer<typeof TerrainGridSchema>;
+
+export const SiteStatsSchema = z.object({
+  areaSqm: z.number().finite().min(0),
+  minElevM: z.number().finite(),
+  maxElevM: z.number().finite(),
+  reliefM: z.number().finite().min(0),
+  avgSlopePct: z.number().finite().min(0),
+  maxSlopePct: z.number().finite().min(0),
+  downhillBearingDeg: z.number().finite().min(0).max(360),
+});
+export type SiteStats = z.infer<typeof SiteStatsSchema>;
+
+export const SiteTopographySchema = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().min(1).max(120),
+  sourceKind: z.enum(['playground', 'dwg', 'dxf', 'json']),
+  presetId: SitePresetIdSchema.optional(),
+  sourceUnits: z.enum(['m', 'ft']).default('m'),
+  northAngleDeg: z.number().finite().min(-180).max(180).default(0),
+  datumElevationM: z.number().finite().min(-500).max(9000).default(0),
+  originOffset: z.tuple([z.number().finite(), z.number().finite()]).optional(),
+  bounds: z.object({
+    minX: SiteCoord,
+    minY: SiteCoord,
+    maxX: SiteCoord,
+    maxY: SiteCoord,
+  }),
+  grid: TerrainGridSchema,
+  parcelPolygon: z.array(SitePoint2DSchema).min(3).max(512),
+  roadPolylines: z.array(z.array(SitePoint2DSchema).min(2).max(500)).max(200).optional(),
+  contours: z.array(ContourLineSchema).max(500).default([]),
+  setbacks: SiteSetbacksSchema,
+  buildablePolygon: z.array(SitePoint2DSchema).max(512).default([]),
+  placement: BuildingPlacementSchema,
+  stats: SiteStatsSchema,
+});
+export type SiteTopography = z.infer<typeof SiteTopographySchema>;
+
 export const PlanSourceMetaSchema = z.object({
   kind: z.enum(['template', 'user', 'agent-import', 'agent-cli']),
   prompt: z.string().max(1000).optional(),
@@ -212,26 +342,31 @@ export const PlanMetaSchema = z.object({
   name: z.string().min(1).max(100),
   description: z.string().max(500).optional(),
   units: z.enum(UNIT_SYSTEMS).default('imperial'),
-  ceilingHeightM: z.number().finite().min(2.1).max(6).default(2.7432), // 9 ft default
-  gridModuleM: z.number().finite().min(0.05).max(2).default(0.4064), // 16 in CMU default
+  ceilingHeightM: z.number().finite().min(2.1).max(6).default(2.7432),
+  gridModuleM: z.number().finite().min(0.05).max(2).default(0.4064),
   source: PlanSourceMetaSchema.optional(),
   updatedAt: z.string().max(64),
 });
 export type PlanMeta = z.infer<typeof PlanMetaSchema>;
 
 export const PlinthPlanSchema = z.object({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.union([z.literal(1), z.literal(2)]).default(1),
   meta: PlanMetaSchema,
   walls: z.array(WallSegmentSchema).max(600),
   openings: z.array(OpeningSchema).max(400),
   rooms: z.array(RoomSchema).max(150),
   furniture: z.array(FurnitureItemSchema).max(400),
+  stairs: z.array(StairRunSchema).max(40).default([]),
+  voids: z.array(FloorVoidSchema).max(40).default([]),
   measurements: z.array(MeasurementLineSchema).max(100).default([]),
+  levels: z.array(FloorLevelSchema).min(1).max(8).optional(),
+  activeLevelId: z.string().min(1).max(64).optional(),
+  site: SiteTopographySchema.optional(),
 });
 export type PlinthPlan = z.infer<typeof PlinthPlanSchema>;
 
 /* -------------------------------------------------------------------------- */
-/* Agent Shorthand Input Dialect (roomBoxes)                                  */
+/* Agent Shorthand Input Dialect (roomBoxes + optional multi-level)           */
 /* -------------------------------------------------------------------------- */
 
 export interface AgentBoxOpening {
@@ -273,6 +408,18 @@ export interface AgentRoomBox {
   furniture?: Array<string | AgentBoxFurniture>;
 }
 
+export interface AgentLevelInput {
+  id?: string;
+  name: string;
+  index?: number;
+  elevation?: number;
+  storyHeight?: number;
+  slabThickness?: number;
+  roomBoxes: AgentRoomBox[];
+  stairs?: Array<Partial<StairRun>>;
+  voids?: Array<{ id?: string; name?: string; polygon: Point2D[] }>;
+}
+
 export interface AgentRoomBoxesInput {
   name?: string;
   description?: string;
@@ -281,7 +428,8 @@ export interface AgentRoomBoxesInput {
   gridModule?: number;
   model?: string;
   prompt?: string;
-  roomBoxes: AgentRoomBox[];
+  roomBoxes?: AgentRoomBox[];
+  levels?: AgentLevelInput[];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -365,9 +513,7 @@ export interface FurnitureCatalogSpec {
   defaultColor: string;
   clearanceFrontM: number;
   clearanceSideM: number;
-  /** Simplified architectural top-down silhouette kind for SVG glyphs & 3D builder */
   glyph: string;
-  /** Optional light emitter in night mode (floor-lamp, etc.) */
   emitsLight?: boolean;
 }
 
@@ -383,12 +529,17 @@ export type DraftingTool =
   | 'room-box'
   | 'door'
   | 'window'
+  | 'stair'
+  | 'void'
   | 'measure'
-  | 'split';
+  | 'split'
+  | 'site-pad';
 
-export type RightPanelTab = 'properties' | 'schedule' | 'audit' | 'scene';
+export type RightPanelTab = 'site' | 'properties' | 'schedule' | 'audit' | 'scene';
 
 export type WallRenderMode = 'full' | 'cutaway' | 'xray';
+
+export type LevelSliceMode3D = 'all' | 'up-to-active' | 'active-only';
 
 export type CameraMode3D = 'orbit' | 'walk';
 
@@ -397,7 +548,10 @@ export type SelectionTarget =
   | { kind: 'opening'; id: string }
   | { kind: 'room'; id: string }
   | { kind: 'furniture'; id: string }
-  | { kind: 'measurement'; id: string };
+  | { kind: 'stair'; id: string }
+  | { kind: 'void'; id: string }
+  | { kind: 'measurement'; id: string }
+  | { kind: 'site-pad'; id: string };
 
 export interface LayerVisibility {
   grid: boolean;
@@ -407,20 +561,26 @@ export interface LayerVisibility {
   structuralHighlight: boolean;
   clearances: boolean;
   zones: boolean;
+  site: boolean;
+  contours: boolean;
+  onionSkin: boolean;
 }
 
 export interface AuditFinding {
   id: string;
   severity: 'error' | 'warning' | 'pass';
-  category: 'geometry' | 'code' | 'ergonomics' | 'modular';
+  category: 'geometry' | 'code' | 'ergonomics' | 'modular' | 'site' | 'stairs';
   title: string;
   detail: string;
+  levelId?: string;
   focusPoint?: Point2D;
   targetRef?: SelectionTarget;
 }
 
 export interface RoomTakeoffRow {
   roomId: string;
+  levelId?: string;
+  levelLabel?: string;
   name: string;
   zone: RoomZone;
   materialId: FloorMaterialId;
@@ -449,10 +609,12 @@ export interface ImportHealReport {
   warnings: string[];
   errors: string[];
   stats: {
+    levels?: number;
     walls: number;
     openings: number;
     rooms: number;
     furniture: number;
+    stairs?: number;
   };
 }
 
@@ -483,9 +645,126 @@ export function createEntityId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36).slice(-4)}${rand}`;
 }
 
-export function clonePlan(plan: PlinthPlan): PlinthPlan {
+export function getLevelShortLabel(level: Pick<FloorLevel, 'index'>): string {
+  if (level.index < 0) return `B${Math.abs(level.index)}`;
+  return `L${level.index + 1}`;
+}
+
+function cloneLevelEntities(level: FloorLevel): FloorLevel {
   return {
-    schemaVersion: 1,
+    id: level.id,
+    name: level.name,
+    index: level.index,
+    elevationM: level.elevationM,
+    storyHeightM: level.storyHeightM,
+    slabThicknessM: level.slabThicknessM,
+    walls: level.walls.map((w) => ({
+      ...w,
+      start: [w.start[0], w.start[1]],
+      end: [w.end[0], w.end[1]],
+    })),
+    openings: level.openings.map((o) => ({ ...o })),
+    rooms: level.rooms.map((r) => ({
+      ...r,
+      polygon: r.polygon.map((p) => [p[0], p[1]]),
+    })),
+    furniture: level.furniture.map((f) => ({ ...f })),
+    stairs: (level.stairs ?? []).map((s) => ({ ...s })),
+    voids: (level.voids ?? []).map((v) => ({
+      id: v.id,
+      name: v.name,
+      polygon: v.polygon.map((p) => [p[0], p[1]]),
+    })),
+  };
+}
+
+export function cloneSite(site: SiteTopography): SiteTopography {
+  return {
+    ...site,
+    originOffset: site.originOffset
+      ? [site.originOffset[0], site.originOffset[1]]
+      : undefined,
+    bounds: { ...site.bounds },
+    grid: {
+      ...site.grid,
+      heights: [...site.grid.heights],
+    },
+    parcelPolygon: site.parcelPolygon.map((p) => [p[0], p[1]]),
+    roadPolylines: site.roadPolylines?.map((line) => line.map((p) => [p[0], p[1]])),
+    contours: site.contours.map((c) => ({
+      ...c,
+      points: c.points.map((p) => [p[0], p[1]]),
+    })),
+    setbacks: { ...site.setbacks },
+    buildablePolygon: site.buildablePolygon.map((p) => [p[0], p[1]]),
+    placement: { ...site.placement },
+    stats: { ...site.stats },
+  };
+}
+
+/**
+ * Returns the ordered FloorLevel[] for a plan (synthesizing a single Level 1
+ * transparently for legacy single-story v1 plans).
+ */
+export function getPlanLevels(plan: PlinthPlan): FloorLevel[] {
+  if (plan.levels && plan.levels.length > 0) {
+    return [...plan.levels].sort((a, b) => a.elevationM - b.elevationM || a.index - b.index);
+  }
+  return [
+    {
+      id: plan.activeLevelId ?? 'level_1',
+      name: 'Level 1',
+      index: 0,
+      elevationM: 0,
+      storyHeightM: plan.meta.ceilingHeightM + 0.24,
+      slabThicknessM: 0.24,
+      walls: plan.walls,
+      openings: plan.openings,
+      rooms: plan.rooms,
+      furniture: plan.furniture,
+      stairs: plan.stairs ?? [],
+      voids: plan.voids ?? [],
+    },
+  ];
+}
+
+export function getActiveLevel(plan: PlinthPlan, activeLevelId?: string): FloorLevel {
+  const levels = getPlanLevels(plan);
+  const targetId = activeLevelId ?? plan.activeLevelId;
+  if (targetId) {
+    const found = levels.find((l) => l.id === targetId);
+    if (found) return found;
+  }
+  return levels.find((l) => l.index === 0) ?? levels[0]!;
+}
+
+/**
+ * Mirrors the selected active level onto top-level plan entity arrays so all
+ * legacy/single-level consumers stay consistent with `plan.levels`.
+ */
+export function syncActiveLevelFields(
+  plan: PlinthPlan,
+  activeLevelId?: string,
+): PlinthPlan {
+  const levels = getPlanLevels(plan);
+  const target = getActiveLevel(plan, activeLevelId);
+  return {
+    ...plan,
+    levels,
+    activeLevelId: target.id,
+    walls: target.walls,
+    openings: target.openings,
+    rooms: target.rooms,
+    furniture: target.furniture,
+    stairs: target.stairs ?? [],
+    voids: target.voids ?? [],
+  };
+}
+
+export function clonePlan(plan: PlinthPlan): PlinthPlan {
+  const clonedLevels = plan.levels?.map(cloneLevelEntities);
+  return {
+    schemaVersion: plan.schemaVersion ?? 1,
     meta: {
       ...plan.meta,
       source: plan.meta.source
@@ -506,10 +785,19 @@ export function clonePlan(plan: PlinthPlan): PlinthPlan {
       polygon: r.polygon.map((p) => [p[0], p[1]]),
     })),
     furniture: plan.furniture.map((f) => ({ ...f })),
+    stairs: (plan.stairs ?? []).map((s) => ({ ...s })),
+    voids: (plan.voids ?? []).map((v) => ({
+      id: v.id,
+      name: v.name,
+      polygon: v.polygon.map((p) => [p[0], p[1]]),
+    })),
     measurements: (plan.measurements ?? []).map((m) => ({
       id: m.id,
       start: [m.start[0], m.start[1]],
       end: [m.end[0], m.end[1]],
     })),
+    levels: clonedLevels,
+    activeLevelId: plan.activeLevelId,
+    site: plan.site ? cloneSite(plan.site) : undefined,
   };
 }

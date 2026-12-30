@@ -13,6 +13,7 @@
     "validate-plan": "node scripts/validate-plan.mjs"
   },
   "dependencies": {
+    "@mlightcad/libredwg-web": "^0.10.4",
     "lucide-react": "^0.483.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

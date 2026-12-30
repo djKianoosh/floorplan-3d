@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  CheckCircle2,
   Copy,
   FileUp,
   Sparkles,
@@ -176,6 +177,7 @@ export const ImportAgentSheet: React.FC = () => {
   const [rawInput, setRawInput] = useState('');
   const [debouncedRaw, setDebouncedRaw] = useState('');
   const [dragOver, setDragOver] = useState(false);
+  const [preserveSite, setPreserveSite] = useState(true);
 
   const [promptMode, setPromptMode] = useState<'photos' | 'text' | 'iterate'>('photos');
   const [promptUnits, setPromptUnits] = useState<UnitSystem>(storeUnits);
@@ -257,7 +259,9 @@ export const ImportAgentSheet: React.FC = () => {
 
   const handleApplyImport = (mode: 'new' | 'replace') => {
     if (!healResult?.ok || !healResult.plan) return;
-    importPlan(healResult.plan, mode);
+    importPlan(healResult.plan, mode, {
+      preserveSite: Boolean(currentPlan.site && preserveSite),
+    });
     setUI({ importSheetOpen: false });
   };
 
@@ -493,9 +497,21 @@ export const ImportAgentSheet: React.FC = () => {
           </div>
 
           <div className="sheet-footer">
-            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>
-              Supports <span className="mono">plinth.plan.v1</span>, <span className="mono">room-boxes</span>, and <span className="mono">cad-spec-v1</span>. Runs 100% locally.
-            </span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              {currentPlan.site && (
+                <label className="site-check-row" style={{ fontSize: 'var(--text-xs)' }}>
+                  <input
+                    type="checkbox"
+                    checked={preserveSite}
+                    onChange={(e) => setPreserveSite(e.target.checked)}
+                  />
+                  <span>Keep current site topography</span>
+                </label>
+              )}
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>
+                Supports <span className="mono">plinth.plan.v1</span>, <span className="mono">room-boxes</span>, and <span className="mono">cad-spec-v1</span>. Runs 100% locally.
+              </span>
+            </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <button
                 type="button"
@@ -565,6 +581,13 @@ export const ImportAgentSheet: React.FC = () => {
                   m
                 </button>
               </div>
+
+              {currentPlan.site && (
+                <span className="badge-inline is-pass">
+                  <CheckCircle2 size={11} strokeWidth={1.9} />
+                  Site &amp; slope context included
+                </span>
+              )}
             </div>
 
             <label className="field">

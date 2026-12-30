@@ -6,16 +6,19 @@ import {
   Info,
 } from 'lucide-react';
 import { getFurnitureSpec } from './catalog/furniture';
+import { getPlanLevels } from './schema/plan';
 import { Canvas2D } from './canvas2d/Canvas2D';
 import { Scene3D } from './scene3d/Scene3D';
 import { usePlinthStore } from './state/store';
 import { ImportAgentSheet } from './components/ImportAgentSheet';
 import { InspectorPanel } from './components/InspectorPanel';
 import { KeyboardHelpPopover } from './components/KeyboardHelpPopover';
+import { LevelSwitcherBar } from './components/LevelSwitcherBar';
 import { LibraryPanel } from './components/LibraryPanel';
 import { StatusBar } from './components/StatusBar';
 import { ToolRail } from './components/ToolRail';
 import { TopBar } from './components/TopBar';
+import { TopographyImportDialog } from './components/TopographyImportDialog';
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -106,7 +109,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const state = usePlinthStore.getState();
-      if (state.ui.importSheetOpen) return;
+      if (state.ui.importSheetOpen || state.ui.topoDialogOpen) return;
       if (isEditableTarget(e.target)) return;
 
       const isMod = e.metaKey || e.ctrlKey;
@@ -146,6 +149,25 @@ export const App: React.FC = () => {
         return;
       }
 
+      // Switch floor levels with PageUp / PageDown
+      if (e.key === 'PageUp' || e.key === 'PageDown') {
+        const levels = getPlanLevels(state.plan);
+        if (levels.length > 1) {
+          e.preventDefault();
+          const curIdx = levels.findIndex((l) => l.id === state.activeLevelId);
+          const safeIdx = curIdx === -1 ? 0 : curIdx;
+          const nextIdx =
+            e.key === 'PageUp'
+              ? Math.min(levels.length - 1, safeIdx + 1)
+              : Math.max(0, safeIdx - 1);
+          const target = levels[nextIdx];
+          if (target && target.id !== state.activeLevelId) {
+            state.setActiveLevel(target.id);
+          }
+        }
+        return;
+      }
+
       // Tool shortcuts
       const toolMap: Record<string, typeof state.activeTool> = {
         v: 'select',
@@ -153,12 +175,19 @@ export const App: React.FC = () => {
         b: 'room-box',
         d: 'door',
         n: 'window',
+        s: 'stair',
+        o: 'void',
         m: 'measure',
         x: 'split',
+        p: 'site-pad',
       };
       if (toolMap[lower]) {
-        e.preventDefault();
         const nextTool = toolMap[lower]!;
+        if (nextTool === 'site-pad' && !state.plan.site) {
+          state.showToast('Load a site topography before using Move Pad (P).', 'warn');
+          return;
+        }
+        e.preventDefault();
         state.setActiveTool(nextTool);
         if (state.viewMode === '3d' && nextTool !== 'select') {
           state.setViewMode('split');
@@ -312,6 +341,8 @@ export const App: React.FC = () => {
             >
               <Canvas2D />
 
+              <LevelSwitcherBar />
+
               {activeTool === 'wall' && !pendingSpec && (
                 <div
                   className="wall-draft-bar"
@@ -430,6 +461,8 @@ export const App: React.FC = () => {
       <StatusBar />
 
       <ImportAgentSheet />
+
+      <TopographyImportDialog />
 
       <KeyboardHelpPopover
         open={helpOpen}

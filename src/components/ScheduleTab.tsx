@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { getMaterialSpec } from '../catalog/materials';
-import { ZONE_CSS_VAR } from '../schema/plan';
+import { ZONE_CSS_VAR, getPlanLevels } from '../schema/plan';
 import { usePlinthStore } from '../state/store';
 import { computeTakeoff } from '../engine/audit';
 import { polygonArea, polygonCentroid } from '../engine/geometry';
@@ -11,16 +11,20 @@ export const ScheduleTab: React.FC = () => {
   const units = usePlinthStore((s) => s.units);
   const selection = usePlinthStore((s) => s.selection);
   const setSelection = usePlinthStore((s) => s.setSelection);
+  const setActiveLevel = usePlinthStore((s) => s.setActiveLevel);
   const setUI = usePlinthStore((s) => s.setUI);
   const focus2d = usePlinthStore((s) => s.focus2d);
 
+  const levels = useMemo(() => getPlanLevels(plan), [plan]);
+  const isMultiLevel = levels.length > 1;
   const takeoff = useMemo(() => computeTakeoff(plan), [plan]);
 
   const exteriorAreaSqm = useMemo(() => {
-    return plan.rooms
+    return levels
+      .flatMap((l) => l.rooms)
       .filter((r) => r.zone === 'exterior')
       .reduce((acc, r) => acc + polygonArea(r.polygon), 0);
-  }, [plan.rooms]);
+  }, [levels]);
 
   const totalBarDenom = Math.max(
     0.01,
@@ -30,8 +34,14 @@ export const ScheduleTab: React.FC = () => {
   const wallPct = (takeoff.wallFootprintSqm / totalBarDenom) * 100;
   const extPct = (exteriorAreaSqm / totalBarDenom) * 100;
 
-  const handleSelectRoom = (roomId: string) => {
-    const room = plan.rooms.find((r) => r.id === roomId);
+  const handleSelectRoom = (roomId: string, levelId?: string) => {
+    if (levelId && levelId !== plan.activeLevelId) {
+      setActiveLevel(levelId);
+    }
+    const targetLvl = levelId
+      ? levels.find((l) => l.id === levelId)
+      : levels.find((l) => l.rooms.some((r) => r.id === roomId));
+    const room = targetLvl?.rooms.find((r) => r.id === roomId);
     if (!room) return;
     const cent = polygonCentroid(room.polygon);
     setSelection({ kind: 'room', id: room.id });
@@ -92,6 +102,23 @@ export const ScheduleTab: React.FC = () => {
             <div className="stat-tile-value">{formatLength(takeoff.exteriorWallLengthM, units)}</div>
           </div>
         </div>
+
+        {plan.site && (
+          <div className="stat-grid" style={{ marginTop: 2 }}>
+            <div className="stat-tile">
+              <div className="stat-tile-label">Site Lot Area</div>
+              <div className="stat-tile-value" style={{ fontSize: 'var(--text-sm)' }}>
+                {formatArea(plan.site.stats.areaSqm, units)}
+              </div>
+            </div>
+            <div className="stat-tile">
+              <div className="stat-tile-label">Lot Relief / Slope</div>
+              <div className="stat-tile-value" style={{ fontSize: 'var(--text-sm)' }}>
+                {formatLength(plan.site.stats.reliefM, units)} · {plan.site.stats.avgSlopePct.toFixed(1)}%
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="prop-section">
@@ -122,9 +149,9 @@ export const ScheduleTab: React.FC = () => {
                     selection?.kind === 'room' && selection.id === row.roomId;
                   return (
                     <tr
-                      key={row.roomId}
+                      key={`${row.levelId ?? 'lvl'}_${row.roomId}`}
                       className={`schedule-row${selected ? ' is-selected' : ''}`}
-                      onClick={() => handleSelectRoom(row.roomId)}
+                      onClick={() => handleSelectRoom(row.roomId, row.levelId)}
                       title={`Click to locate ${row.name} on 2D canvas`}
                     >
                       <td>
@@ -134,6 +161,9 @@ export const ScheduleTab: React.FC = () => {
                             style={{ background: ZONE_CSS_VAR[row.zone] }}
                             aria-hidden="true"
                           />
+                          {isMultiLevel && row.levelLabel && (
+                            <span className="schedule-level-badge mono">{row.levelLabel}</span>
+                          )}
                           <span className="schedule-room-name">{row.name}</span>
                         </div>
                       </td>

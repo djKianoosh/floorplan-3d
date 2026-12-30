@@ -9,7 +9,12 @@ import {
   Sun,
   Sunset,
 } from 'lucide-react';
-import { ZONE_CSS_VAR, type WallRenderMode } from '../schema/plan';
+import {
+  ZONE_CSS_VAR,
+  getPlanLevels,
+  type LevelSliceMode3D,
+  type WallRenderMode,
+} from '../schema/plan';
 import { usePlinthStore } from '../state/store';
 import { polygonArea } from '../engine/geometry';
 import { formatArea } from '../engine/units';
@@ -34,6 +39,12 @@ const WALL_MODES: ReadonlyArray<{ id: WallRenderMode; label: string }> = [
   { id: 'xray', label: 'X-Ray' },
 ];
 
+const LEVEL_SLICE_MODES: ReadonlyArray<{ id: LevelSliceMode3D; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'up-to-active', label: '≤ Active' },
+  { id: 'active-only', label: 'Active' },
+];
+
 export const SceneTab: React.FC = () => {
   const plan = usePlinthStore((s) => s.plan);
   const units = usePlinthStore((s) => s.units);
@@ -46,6 +57,9 @@ export const SceneTab: React.FC = () => {
   const flyToRoom = usePlinthStore((s) => s.flyToRoom);
   const triggerScreenshot3d = usePlinthStore((s) => s.triggerScreenshot3d);
   const showToast = usePlinthStore((s) => s.showToast);
+
+  const levels = getPlanLevels(plan);
+  const isMultiLevel = levels.length > 1;
 
   const ensure3dVisible = () => {
     if (viewMode === '2d') setViewMode('split');
@@ -93,6 +107,47 @@ export const SceneTab: React.FC = () => {
             </button>
           ))}
         </div>
+
+        {isMultiLevel && (
+          <div className="field" style={{ marginTop: 4 }}>
+            <span className="field-label">3D Level Slice</span>
+            <div className="seg-control" role="group" aria-label="3D level slice mode">
+              {LEVEL_SLICE_MODES.map((sm) => (
+                <button
+                  key={sm.id}
+                  type="button"
+                  className={`seg-btn${camera3d.levelSlice === sm.id ? ' is-active' : ''}`}
+                  aria-pressed={camera3d.levelSlice === sm.id}
+                  onClick={() => {
+                    ensure3dVisible();
+                    setCamera3d({ levelSlice: sm.id });
+                  }}
+                >
+                  {sm.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {plan.site && (
+          <div className="toggle-row" style={{ marginTop: 4 }}>
+            <span className="toggle-row-label">Show Terrain</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={camera3d.showTerrain}
+              aria-label="Toggle 3D site terrain"
+              className={`switch-btn${camera3d.showTerrain ? ' is-on' : ''}`}
+              onClick={() => {
+                ensure3dVisible();
+                setCamera3d({ showTerrain: !camera3d.showTerrain });
+              }}
+            >
+              <span className="switch-knob" />
+            </button>
+          </div>
+        )}
       </section>
 
       <section className="prop-section">

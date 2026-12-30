@@ -6,11 +6,17 @@ import {
   OPENING_SWINGS,
   PlinthPlanSchema,
   ROOM_ZONES,
+  SiteTopographySchema,
+  STAIR_SHAPES,
+  syncActiveLevelFields,
+  type FloorLevel,
   type FloorMaterialId,
+  type FloorVoid,
   type FurnitureCatalogId,
   type FurnitureItem,
   type ImportHealReport,
   type ImportHealResult,
+  type MeasurementLine,
   type Opening,
   type OpeningKind,
   type OpeningSwing,
@@ -18,6 +24,9 @@ import {
   type Point2D,
   type Room,
   type RoomZone,
+  type SiteTopography,
+  type StairRun,
+  type StairShape,
   type UnitSystem,
   type WallSegment,
 } from '../schema/plan';
@@ -37,6 +46,7 @@ const FURNITURE_ID_SET = new Set<string>(FURNITURE_CATALOG_IDS);
 const ROOM_ZONE_SET = new Set<string>(ROOM_ZONES);
 const OPENING_KIND_SET = new Set<string>(OPENING_KINDS);
 const OPENING_SWING_SET = new Set<string>(OPENING_SWINGS);
+const STAIR_SHAPE_SET = new Set<string>(STAIR_SHAPES);
 
 /* -------------------------------------------------------------------------- */
 /* Tiny Self-Contained Geometry & Rounding Helpers                            */
@@ -516,22 +526,21 @@ function packFurnitureInBox(
   return result;
 }
 
-function compileBoxesToPlan(
+interface CompiledLevelEntities {
+  walls: WallSegment[];
+  openings: Opening[];
+  rooms: Room[];
+  furniture: FurnitureItem[];
+}
+
+function compileBoxesToEntities(
   boxes: NormalizedRoomBox[],
-  metaInput: {
-    name: string;
-    description?: string;
-    units: UnitSystem;
-    ceilingHeightM: number;
-    gridModuleM: number;
-    sourceKind: 'agent-import' | 'agent-cli';
-    prompt?: string;
-    model?: string;
-    notes?: string[];
-  },
+  ceilingHeightM: number,
   extraDoors: Array<{ xM: number; yM: number; widthM: number; orientation?: 'horizontal' | 'vertical' }>,
   report: ImportHealReport,
-): PlinthPlan {
+  idPrefix = '',
+  labelSuffix = '',
+): CompiledLevelEntities {
   const usedWallIds = new Set<string>();
   const usedOpeningIds = new Set<string>();
   const usedRoomIds = new Set<string>();
@@ -542,7 +551,7 @@ function compileBoxesToPlan(
   const interiorEdges: EdgeSegment[] = [];
 
   for (const box of boxes) {
-    const rid = ensureUniqueId(box.id, usedRoomIds);
+    const rid = ensureUniqueId(idPrefix ? `${idPrefix}_${box.id}` : box.id, usedRoomIds);
     const x0 = round3(box.x);
     const y0 = round3(box.y);
     const x1 = round3(box.x + box.width);
@@ -624,7 +633,7 @@ function compileBoxesToPlan(
         const end: Point2D = axis === 'h' ? [e, c] : [c, e];
 
         out.push({
-          id: ensureUniqueId(exterior ? 'w_ext' : 'w_int', usedWallIds),
+          id: ensureUniqueId(`${idPrefix ? `${idPrefix}_` : ''}${exterior ? 'w_ext' : 'w_int'}`, usedWallIds),
           start,
           end,
           thicknessM: exterior ? 0.2 : 0.12,
@@ -683,14 +692,15 @@ function compileBoxesToPlan(
 
     if (hasDuplicateOpening(wall.id, offsetM, widthM, kind)) return false;
 
+    const baseOpId = kind === 'window' ? 'win' : kind === 'sliding-door' ? 'sld' : 'dr';
     openings.push({
-      id: ensureUniqueId(kind === 'window' ? 'win' : kind === 'sliding-door' ? 'sld' : 'dr', usedOpeningIds),
+      id: ensureUniqueId(idPrefix ? `${idPrefix}_${baseOpId}` : baseOpId, usedOpeningIds),
       wallId: wall.id,
       kind,
       offsetM,
       widthM,
-      heightM: round3(clamp(heightM, 0.3, Math.min(4.5, metaInput.ceilingHeightM - 0.1))),
-      sillHeightM: round3(clamp(sillHeightM, 0, Math.max(0, metaInput.ceilingHeightM - 0.4))),
+      heightM: round3(clamp(heightM, 0.3, Math.min(4.5, ceilingHeightM - 0.1))),
+      sillHeightM: round3(clamp(sillHeightM, 0, Math.max(0, ceilingHeightM - 0.4))),
       swing,
       openRatio: clamp(openRatio, 0, 1),
     });
@@ -732,7 +742,7 @@ function compileBoxesToPlan(
         });
 
       if (!host) {
-        report.warnings.push(`Could not match ${op.kind} on ${op.wall} edge of "${box.name}" to a compiled wall.`);
+        report.warnings.push(`Could not match ${op.kind} on ${op.wall} edge of "${box.name}"${labelSuffix} to a compiled wall.`);
         continue;
       }
 
@@ -749,7 +759,7 @@ function compileBoxesToPlan(
         defaults.openRatio,
       );
       if (!ok) {
-        report.warnings.push(`Skipped duplicate or oversized ${op.kind} on "${box.name}" (${op.wall}).`);
+        report.warnings.push(`Skipped duplicate or oversized ${op.kind} on "${box.name}"${labelSuffix} (${op.wall}).`);
       }
     }
   }
@@ -789,9 +799,35 @@ function compileBoxesToPlan(
   const dedupCount = interiorEdges.length - walls.length;
   if (dedupCount > 0) {
     report.fixesApplied.push(
-      `Compiled ${boxes.length} room box(es) into ${walls.length} deduplicated wall segment(s).`,
+      `Compiled ${boxes.length} room box(es)${labelSuffix} into ${walls.length} deduplicated wall segment(s).`,
     );
   }
+
+  return { walls, openings, rooms, furniture };
+}
+
+function compileBoxesToPlan(
+  boxes: NormalizedRoomBox[],
+  metaInput: {
+    name: string;
+    description?: string;
+    units: UnitSystem;
+    ceilingHeightM: number;
+    gridModuleM: number;
+    sourceKind: 'agent-import' | 'agent-cli';
+    prompt?: string;
+    model?: string;
+    notes?: string[];
+  },
+  extraDoors: Array<{ xM: number; yM: number; widthM: number; orientation?: 'horizontal' | 'vertical' }>,
+  report: ImportHealReport,
+): PlinthPlan {
+  const { walls, openings, rooms, furniture } = compileBoxesToEntities(
+    boxes,
+    metaInput.ceilingHeightM,
+    extraDoors,
+    report,
+  );
 
   return {
     schemaVersion: 1,
@@ -814,30 +850,140 @@ function compileBoxesToPlan(
     openings,
     rooms,
     furniture,
+    stairs: [],
+    voids: [],
     measurements: [],
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Shared Helpers: Stairs, Voids, Optional Site                               */
+/* -------------------------------------------------------------------------- */
+
+function healStairs(
+  rawStairs: unknown,
+  report: ImportHealReport,
+  scale = 1,
+  defaultRiseM = 2.95,
+  idPrefix = '',
+  labelSuffix = '',
+): StairRun[] {
+  if (!Array.isArray(rawStairs)) return [];
+  const usedIds = new Set<string>();
+  const out: StairRun[] = [];
+  for (let i = 0; i < Math.min(rawStairs.length, 40); i++) {
+    const rs = rawStairs[i];
+    if (!rs || typeof rs !== 'object') continue;
+    const obj = rs as Record<string, unknown>;
+    const xRaw = asNum(obj.x);
+    const yRaw = asNum(obj.y);
+    if (xRaw === undefined || yRaw === undefined) {
+      report.warnings.push(`Skipped stair #${i + 1}${labelSuffix}: missing x/y coordinates.`);
+      continue;
+    }
+    const widthVal = asNum(obj.widthM) ?? (asNum(obj.width) !== undefined ? asNum(obj.width)! * scale : 1.0);
+    const runVal =
+      asNum(obj.runLengthM) ??
+      (asNum(obj.runLength) !== undefined ? asNum(obj.runLength)! * scale : 3.4);
+    const riseVal =
+      asNum(obj.riseM) ??
+      (asNum(obj.rise) !== undefined ? asNum(obj.rise)! * scale : defaultRiseM);
+    const shapeRaw = typeof obj.shape === 'string' ? obj.shape.trim().toLowerCase() : 'straight';
+    const shape: StairShape = STAIR_SHAPE_SET.has(shapeRaw) ? (shapeRaw as StairShape) : 'straight';
+    const riserRaw = asNum(obj.riserCount);
+    const riserCount = Math.round(clamp(riserRaw ?? Math.max(2, Math.round(riseVal / 0.18)), 2, 36));
+    const baseId = sanitizeId(obj.id, `stair_${i + 1}`);
+    const id = ensureUniqueId(idPrefix ? `${idPrefix}_${baseId}` : baseId, usedIds);
+    const connectsToLevelId =
+      typeof obj.connectsToLevelId === 'string' && obj.connectsToLevelId.trim()
+        ? sanitizeId(obj.connectsToLevelId, '')
+        : undefined;
+
+    out.push({
+      id,
+      x: round3(clamp(xRaw * scale, -200, 200)),
+      y: round3(clamp(yRaw * scale, -200, 200)),
+      widthM: round3(clamp(widthVal, 0.7, 4)),
+      runLengthM: round3(clamp(runVal, 1.0, 12)),
+      riseM: round3(clamp(riseVal, 0.3, 6)),
+      rotationDeg: round3(clamp(asNum(obj.rotationDeg ?? obj.rotation) ?? 0, -360, 360)),
+      shape,
+      riserCount,
+      ...(connectsToLevelId ? { connectsToLevelId } : {}),
+    });
+  }
+  return out;
+}
+
+function healVoids(
+  rawVoids: unknown,
+  report: ImportHealReport,
+  scale = 1,
+  idPrefix = '',
+  labelSuffix = '',
+): FloorVoid[] {
+  if (!Array.isArray(rawVoids)) return [];
+  const usedIds = new Set<string>();
+  const out: FloorVoid[] = [];
+  for (let i = 0; i < Math.min(rawVoids.length, 40); i++) {
+    const rv = rawVoids[i];
+    if (!rv || typeof rv !== 'object') continue;
+    const obj = rv as Record<string, unknown>;
+    const rawPoly = Array.isArray(obj.polygon) ? obj.polygon.slice(0, 64) : [];
+    const polygon: Point2D[] = [];
+    for (const pt of rawPoly) {
+      if (!Array.isArray(pt)) continue;
+      const px = asNum(pt[0]);
+      const py = asNum(pt[1]);
+      if (px !== undefined && py !== undefined) {
+        polygon.push([round3(clamp(px * scale, -200, 200)), round3(clamp(py * scale, -200, 200))]);
+      }
+    }
+    if (polygon.length < 3) {
+      report.warnings.push(`Skipped floor void #${i + 1}${labelSuffix}: polygon has fewer than 3 vertices.`);
+      continue;
+    }
+    const baseId = sanitizeId(obj.id, `void_${i + 1}`);
+    const id = ensureUniqueId(idPrefix ? `${idPrefix}_${baseId}` : baseId, usedIds);
+    const name = typeof obj.name === 'string' ? sanitizeText(obj.name, '', 80) || undefined : undefined;
+    out.push({
+      id,
+      ...(name ? { name } : {}),
+      polygon,
+    });
+  }
+  return out;
+}
+
+function healOptionalSite(rawSite: unknown, report: ImportHealReport): SiteTopography | undefined {
+  if (rawSite === undefined || rawSite === null) return undefined;
+  const parsed = SiteTopographySchema.safeParse(rawSite);
+  if (parsed.success) {
+    return parsed.data;
+  }
+  const firstIssue = parsed.error.issues[0];
+  report.warnings.push(
+    `Ignored invalid site topography payload${firstIssue ? ` (${firstIssue.path.join('.') || 'site'}: ${firstIssue.message})` : ''}.`,
+  );
+  return undefined;
 }
 
 /* -------------------------------------------------------------------------- */
 /* Dialect 1: Native plinth.plan.v1 Healer                                    */
 /* -------------------------------------------------------------------------- */
 
-function healNativePlan(raw: Record<string, unknown>, report: ImportHealReport): PlinthPlan {
-  const rawMeta = (raw.meta && typeof raw.meta === 'object' ? raw.meta : {}) as Record<string, unknown>;
-  const rawUnits = rawMeta.units === 'metric' || rawMeta.units === 'm' ? 'metric' : 'imperial';
-  const rawSource =
-    rawMeta.source && typeof rawMeta.source === 'object'
-      ? (rawMeta.source as Record<string, unknown>)
-      : undefined;
-  const sourceKindRaw = rawSource?.kind;
-  const sourceKind =
-    sourceKindRaw === 'template' ||
-    sourceKindRaw === 'user' ||
-    sourceKindRaw === 'agent-import' ||
-    sourceKindRaw === 'agent-cli'
-      ? sourceKindRaw
-      : 'agent-import';
-
+function healNativeLevelEntities(
+  raw: Record<string, unknown>,
+  report: ImportHealReport,
+  labelSuffix = '',
+): {
+  walls: WallSegment[];
+  openings: Opening[];
+  rooms: Room[];
+  furniture: FurnitureItem[];
+  stairs: StairRun[];
+  voids: FloorVoid[];
+} {
   // Collect walls and normalize endpoints
   const rawWalls = Array.isArray(raw.walls) ? raw.walls.slice(0, 600) : [];
   const anchors: Point2D[] = [];
@@ -873,7 +1019,7 @@ function healNativePlan(raw: Record<string, unknown>, report: ImportHealReport):
     const ey = rawEnd ? asNum(rawEnd[1]) : undefined;
 
     if (sx === undefined || sy === undefined || ex === undefined || ey === undefined) {
-      report.warnings.push(`Dropped wall #${i + 1}: invalid coordinates.`);
+      report.warnings.push(`Dropped wall #${i + 1}${labelSuffix}: invalid coordinates.`);
       continue;
     }
 
@@ -881,7 +1027,7 @@ function healNativePlan(raw: Record<string, unknown>, report: ImportHealReport):
     const end = snapPt([ex, ey]);
     const len = dist(start, end);
     if (len < MIN_WALL_LEN_M) {
-      report.warnings.push(`Dropped zero/tiny wall "${String(obj.id ?? i + 1)}" (length ${round3(len)}m).`);
+      report.warnings.push(`Dropped zero/tiny wall "${String(obj.id ?? i + 1)}"${labelSuffix} (length ${round3(len)}m).`);
       continue;
     }
 
@@ -893,6 +1039,7 @@ function healNativePlan(raw: Record<string, unknown>, report: ImportHealReport):
 
     const thicknessM = round3(clamp(asNum(obj.thicknessM) ?? 0.14, 0.05, 0.8));
     const heightRaw = asNum(obj.heightM);
+    const baseElevRaw = asNum(obj.baseElevationM);
     const finishColor = sanitizeHexColor(obj.finishColor);
 
     walls.push({
@@ -901,6 +1048,7 @@ function healNativePlan(raw: Record<string, unknown>, report: ImportHealReport):
       end,
       thicknessM,
       ...(heightRaw !== undefined ? { heightM: round3(clamp(heightRaw, 0.4, 8)) } : {}),
+      ...(baseElevRaw !== undefined ? { baseElevationM: round3(clamp(baseElevRaw, -10, 20)) } : {}),
       structural: Boolean(obj.structural),
       exterior: Boolean(obj.exterior),
       ...(finishColor ? { finishColor } : {}),
@@ -908,7 +1056,7 @@ function healNativePlan(raw: Record<string, unknown>, report: ImportHealReport):
   }
 
   if (snappedCount > 0) {
-    report.fixesApplied.push(`Snapped ${snappedCount} nearly coincident wall endpoint(s) within ${SNAP_TOL_M}m.`);
+    report.fixesApplied.push(`Snapped ${snappedCount} nearly coincident wall endpoint(s)${labelSuffix} within ${SNAP_TOL_M}m.`);
   }
 
   // Heal openings
@@ -923,13 +1071,13 @@ function healNativePlan(raw: Record<string, unknown>, report: ImportHealReport):
     const rawWallId = typeof obj.wallId === 'string' ? obj.wallId : '';
     const mappedWallId = wallIdRemap.get(rawWallId) ?? (wallLenMap.has(rawWallId) ? rawWallId : undefined);
     if (!mappedWallId) {
-      report.warnings.push(`Dropped dangling opening "${sanitizeId(obj.id, `op_${i + 1}`)}" (missing wallId "${sanitizeText(rawWallId, '?', 40)}").`);
+      report.warnings.push(`Dropped dangling opening "${sanitizeId(obj.id, `op_${i + 1}`)}"${labelSuffix} (missing wallId "${sanitizeText(rawWallId, '?', 40)}").`);
       continue;
     }
 
     const wallLen = wallLenMap.get(mappedWallId) ?? 0;
     if (wallLen < 0.3) {
-      report.warnings.push(`Dropped opening on wall "${mappedWallId}" (wall shorter than 0.3m).`);
+      report.warnings.push(`Dropped opening on wall "${mappedWallId}"${labelSuffix} (wall shorter than 0.3m).`);
       continue;
     }
 
@@ -947,7 +1095,7 @@ function healNativePlan(raw: Record<string, unknown>, report: ImportHealReport):
 
     if (Math.abs(widthM - origW) > 0.01 || Math.abs(offsetM - origO) > 0.01) {
       report.fixesApplied.push(
-        `Clamped opening "${sanitizeId(obj.id, `op_${i + 1}`)}" inside host wall "${mappedWallId}" (${round3(wallLen)}m).`,
+        `Clamped opening "${sanitizeId(obj.id, `op_${i + 1}`)}"${labelSuffix} inside host wall "${mappedWallId}" (${round3(wallLen)}m).`,
       );
     }
 
@@ -989,7 +1137,7 @@ function healNativePlan(raw: Record<string, unknown>, report: ImportHealReport):
       }
     }
     if (polygon.length < 3) {
-      report.warnings.push(`Dropped room #${i + 1}: polygon has fewer than 3 valid vertices.`);
+      report.warnings.push(`Dropped room #${i + 1}${labelSuffix}: polygon has fewer than 3 valid vertices.`);
       continue;
     }
 
@@ -1018,7 +1166,7 @@ function healNativePlan(raw: Record<string, unknown>, report: ImportHealReport):
     const obj = rf as Record<string, unknown>;
     const catalogId = resolveFurnitureCatalogId(obj.catalogId ?? obj.type ?? obj.name);
     if (!catalogId) {
-      report.warnings.push(`Skipped unrecognized furniture item #${i + 1}.`);
+      report.warnings.push(`Skipped unrecognized furniture item #${i + 1}${labelSuffix}.`);
       continue;
     }
     if (typeof obj.catalogId === 'string' && obj.catalogId !== catalogId) {
@@ -1028,7 +1176,7 @@ function healNativePlan(raw: Record<string, unknown>, report: ImportHealReport):
     const x = asNum(obj.x);
     const y = asNum(obj.y);
     if (x === undefined || y === undefined) {
-      report.warnings.push(`Skipped furniture "${catalogId}" — missing x/y coordinates.`);
+      report.warnings.push(`Skipped furniture "${catalogId}"${labelSuffix} — missing x/y coordinates.`);
       continue;
     }
     const color = sanitizeHexColor(obj.color);
@@ -1046,44 +1194,157 @@ function healNativePlan(raw: Record<string, unknown>, report: ImportHealReport):
     });
   }
 
-  return {
-    schemaVersion: 1,
-    meta: {
-      id: sanitizeId(rawMeta.id, `plan_${Date.now().toString(36)}`),
-      name: sanitizeText(rawMeta.name, 'Imported Floorplan', 100),
-      ...(typeof rawMeta.description === 'string'
-        ? { description: sanitizeText(rawMeta.description, '', 500) || undefined }
+  const stairs = healStairs(raw.stairs, report, 1, 2.95, '', labelSuffix);
+  const voids = healVoids(raw.voids, report, 1, '', labelSuffix);
+
+  return { walls, openings, rooms, furniture, stairs, voids };
+}
+
+function healMeasurements(rawMeasurements: unknown): MeasurementLine[] {
+  if (!Array.isArray(rawMeasurements)) return [];
+  const usedIds = new Set<string>();
+  const out: MeasurementLine[] = [];
+  for (let i = 0; i < Math.min(rawMeasurements.length, 100); i++) {
+    const rm = rawMeasurements[i];
+    if (!rm || typeof rm !== 'object') continue;
+    const obj = rm as Record<string, unknown>;
+    const startArr = Array.isArray(obj.start) ? obj.start : null;
+    const endArr = Array.isArray(obj.end) ? obj.end : null;
+    const sx = startArr ? asNum(startArr[0]) : undefined;
+    const sy = startArr ? asNum(startArr[1]) : undefined;
+    const ex = endArr ? asNum(endArr[0]) : undefined;
+    const ey = endArr ? asNum(endArr[1]) : undefined;
+    if (sx === undefined || sy === undefined || ex === undefined || ey === undefined) continue;
+    out.push({
+      id: ensureUniqueId(sanitizeId(obj.id, `m_${i + 1}`), usedIds),
+      start: [round3(clamp(sx, -200, 200)), round3(clamp(sy, -200, 200))],
+      end: [round3(clamp(ex, -200, 200)), round3(clamp(ey, -200, 200))],
+    });
+  }
+  return out;
+}
+
+function healNativePlan(raw: Record<string, unknown>, report: ImportHealReport): PlinthPlan {
+  const rawMeta = (raw.meta && typeof raw.meta === 'object' ? raw.meta : {}) as Record<string, unknown>;
+  const rawUnits = rawMeta.units === 'metric' || rawMeta.units === 'm' ? 'metric' : 'imperial';
+  const rawSource =
+    rawMeta.source && typeof rawMeta.source === 'object'
+      ? (rawMeta.source as Record<string, unknown>)
+      : undefined;
+  const sourceKindRaw = rawSource?.kind;
+  const sourceKind =
+    sourceKindRaw === 'template' ||
+    sourceKindRaw === 'user' ||
+    sourceKindRaw === 'agent-import' ||
+    sourceKindRaw === 'agent-cli'
+      ? sourceKindRaw
+      : 'agent-import';
+
+  const ceilingHeightM = round3(clamp(asNum(rawMeta.ceilingHeightM) ?? 2.7432, 2.1, 6));
+  const site = healOptionalSite(raw.site, report);
+  const measurements = healMeasurements(raw.measurements);
+
+  const meta: PlinthPlan['meta'] = {
+    id: sanitizeId(rawMeta.id, `plan_${Date.now().toString(36)}`),
+    name: sanitizeText(rawMeta.name, 'Imported Floorplan', 100),
+    ...(typeof rawMeta.description === 'string'
+      ? { description: sanitizeText(rawMeta.description, '', 500) || undefined }
+      : {}),
+    units: rawUnits,
+    ceilingHeightM,
+    gridModuleM: round3(clamp(asNum(rawMeta.gridModuleM) ?? 0.4064, 0.05, 2)),
+    source: {
+      kind: sourceKind,
+      ...(typeof rawSource?.prompt === 'string'
+        ? { prompt: sanitizeText(rawSource.prompt, '', 1000) || undefined }
         : {}),
-      units: rawUnits,
-      ceilingHeightM: round3(clamp(asNum(rawMeta.ceilingHeightM) ?? 2.7432, 2.1, 6)),
-      gridModuleM: round3(clamp(asNum(rawMeta.gridModuleM) ?? 0.4064, 0.05, 2)),
-      source: {
-        kind: sourceKind,
-        ...(typeof rawSource?.prompt === 'string'
-          ? { prompt: sanitizeText(rawSource.prompt, '', 1000) || undefined }
-          : {}),
-        ...(typeof rawSource?.model === 'string'
-          ? { model: sanitizeText(rawSource.model, '', 120) || undefined }
-          : {}),
-        ...(Array.isArray(rawSource?.notes)
-          ? {
-              notes: rawSource.notes
-                .slice(0, 40)
-                .map((n) => sanitizeText(n, '', 240))
-                .filter(Boolean),
-            }
-          : {}),
-      },
-      updatedAt:
-        typeof rawMeta.updatedAt === 'string' && rawMeta.updatedAt.trim()
-          ? rawMeta.updatedAt.slice(0, 64)
-          : new Date().toISOString(),
+      ...(typeof rawSource?.model === 'string'
+        ? { model: sanitizeText(rawSource.model, '', 120) || undefined }
+        : {}),
+      ...(Array.isArray(rawSource?.notes)
+        ? {
+            notes: rawSource.notes
+              .slice(0, 40)
+              .map((n) => sanitizeText(n, '', 240))
+              .filter(Boolean),
+          }
+        : {}),
     },
-    walls,
-    openings,
-    rooms,
-    furniture,
-    measurements: [],
+    updatedAt:
+      typeof rawMeta.updatedAt === 'string' && rawMeta.updatedAt.trim()
+        ? rawMeta.updatedAt.slice(0, 64)
+        : new Date().toISOString(),
+  };
+
+  const rawLevels = Array.isArray(raw.levels) ? raw.levels.slice(0, 8) : [];
+  if (rawLevels.length > 0) {
+    const usedLevelIds = new Set<string>();
+    const levels: FloorLevel[] = [];
+    for (let i = 0; i < rawLevels.length; i++) {
+      const rl = rawLevels[i];
+      if (!rl || typeof rl !== 'object') continue;
+      const obj = rl as Record<string, unknown>;
+      const index = Math.round(clamp(asNum(obj.index) ?? i, -5, 10));
+      const slabThicknessM = round3(clamp(asNum(obj.slabThicknessM ?? obj.slabThickness) ?? 0.24, 0.1, 0.8));
+      const storyHeightM = round3(
+        clamp(asNum(obj.storyHeightM ?? obj.storyHeight) ?? ceilingHeightM + slabThicknessM, 2.1, 6),
+      );
+      const elevationM = round3(clamp(asNum(obj.elevationM ?? obj.elevation) ?? index * storyHeightM, -15, 30));
+      const name = sanitizeText(obj.name, index < 0 ? `Lower Level B${Math.abs(index)}` : `Level ${index + 1}`, 60);
+      const id = ensureUniqueId(sanitizeId(obj.id, `level_${index < 0 ? `b${Math.abs(index)}` : index + 1}`), usedLevelIds);
+      const entities = healNativeLevelEntities(obj, report, ` [${name}]`);
+      levels.push({
+        id,
+        name,
+        index,
+        elevationM,
+        storyHeightM,
+        slabThicknessM,
+        walls: entities.walls,
+        openings: entities.openings,
+        rooms: entities.rooms,
+        furniture: entities.furniture,
+        stairs: entities.stairs,
+        voids: entities.voids,
+      });
+    }
+
+    if (levels.length > 0) {
+      levels.sort((a, b) => a.elevationM - b.elevationM || a.index - b.index);
+      const rawActive = typeof raw.activeLevelId === 'string' ? sanitizeId(raw.activeLevelId, '') : '';
+      const activeLevelId = levels.some((l) => l.id === rawActive)
+        ? rawActive
+        : (levels.find((l) => l.index === 0) ?? levels[0]!).id;
+      const basePlan: PlinthPlan = {
+        schemaVersion: raw.schemaVersion === 2 || levels.length > 1 || Boolean(site) ? 2 : 1,
+        meta,
+        walls: [],
+        openings: [],
+        rooms: [],
+        furniture: [],
+        stairs: [],
+        voids: [],
+        measurements,
+        levels,
+        activeLevelId,
+        ...(site ? { site } : {}),
+      };
+      return syncActiveLevelFields(basePlan, activeLevelId);
+    }
+  }
+
+  const single = healNativeLevelEntities(raw, report);
+  return {
+    schemaVersion: raw.schemaVersion === 2 || Boolean(site) ? 2 : 1,
+    meta,
+    walls: single.walls,
+    openings: single.openings,
+    rooms: single.rooms,
+    furniture: single.furniture,
+    stairs: single.stairs,
+    voids: single.voids,
+    measurements,
+    ...(site ? { site } : {}),
   };
 }
 
@@ -1101,24 +1362,14 @@ function parseWallDirection(v: unknown): 'north' | 'south' | 'east' | 'west' | n
   return null;
 }
 
-function compileRoomBoxesDialect(raw: Record<string, unknown>, report: ImportHealReport): PlinthPlan | null {
-  const unitRaw = typeof raw.units === 'string' ? raw.units.trim().toLowerCase() : 'm';
-  const isImperial = unitRaw === 'ft' || unitRaw === 'imperial' || unitRaw === 'feet';
-  const scale = isImperial ? FT_TO_M : 1;
-  const units: UnitSystem = isImperial ? 'imperial' : 'metric';
-
-  if (isImperial) {
-    report.fixesApplied.push('Converted imperial (ft) coordinates & openings to meters (× 0.3048).');
-  }
-
-  const rawBoxes = Array.isArray(raw.roomBoxes) ? raw.roomBoxes.slice(0, 150) : [];
-  if (rawBoxes.length === 0) {
-    report.errors.push('roomBoxes array is empty.');
-    return null;
-  }
-
+function parseRawRoomBoxes(
+  rawBoxes: unknown[],
+  scale: number,
+  report: ImportHealReport,
+  labelSuffix = '',
+): NormalizedRoomBox[] {
   const boxes: NormalizedRoomBox[] = [];
-  for (let i = 0; i < rawBoxes.length; i++) {
+  for (let i = 0; i < Math.min(rawBoxes.length, 150); i++) {
     const rb = rawBoxes[i];
     if (!rb || typeof rb !== 'object') continue;
     const obj = rb as Record<string, unknown>;
@@ -1127,7 +1378,7 @@ function compileRoomBoxesDialect(raw: Record<string, unknown>, report: ImportHea
     const w = asNum(obj.width ?? obj.w);
     const d = asNum(obj.depth ?? obj.h);
     if (x === undefined || y === undefined || w === undefined || d === undefined || w <= 0 || d <= 0) {
-      report.warnings.push(`Skipped roomBox #${i + 1}: invalid x/y/width/depth.`);
+      report.warnings.push(`Skipped roomBox #${i + 1}${labelSuffix}: invalid x/y/width/depth.`);
       continue;
     }
 
@@ -1146,7 +1397,7 @@ function compileRoomBoxesDialect(raw: Record<string, unknown>, report: ImportHea
         const opObj = rawOp as Record<string, unknown>;
         const wall = parseWallDirection(opObj.wall);
         if (!wall) {
-          report.warnings.push(`Skipped ${defaultKind} in "${name}": invalid wall direction.`);
+          report.warnings.push(`Skipped ${defaultKind} in "${name}"${labelSuffix}: invalid wall direction.`);
           continue;
         }
         const kindRaw = typeof opObj.kind === 'string' ? opObj.kind.trim().toLowerCase() : defaultKind;
@@ -1184,14 +1435,14 @@ function compileRoomBoxesDialect(raw: Record<string, unknown>, report: ImportHea
             }
             furniture.push({ catalogId: cid });
           } else {
-            report.warnings.push(`Skipped unknown furniture alias "${sanitizeText(rf, '?', 32)}" in "${name}".`);
+            report.warnings.push(`Skipped unknown furniture alias "${sanitizeText(rf, '?', 32)}" in "${name}"${labelSuffix}.`);
           }
         } else if (rf && typeof rf === 'object') {
           const fObj = rf as Record<string, unknown>;
           const rawKey = fObj.catalogId ?? fObj.type ?? fObj.name;
           const cid = resolveFurnitureCatalogId(rawKey);
           if (!cid) {
-            report.warnings.push(`Skipped unknown furniture item in "${name}".`);
+            report.warnings.push(`Skipped unknown furniture item in "${name}"${labelSuffix}.`);
             continue;
           }
           if (typeof rawKey === 'string' && rawKey.trim() !== cid) {
@@ -1232,23 +1483,168 @@ function compileRoomBoxesDialect(raw: Record<string, unknown>, report: ImportHea
       furniture,
     });
   }
+  return boxes;
+}
 
+function compileRoomBoxesDialect(raw: Record<string, unknown>, report: ImportHealReport): PlinthPlan | null {
+  const unitRaw = typeof raw.units === 'string' ? raw.units.trim().toLowerCase() : 'm';
+  const isImperial = unitRaw === 'ft' || unitRaw === 'imperial' || unitRaw === 'feet';
+  const scale = isImperial ? FT_TO_M : 1;
+  const units: UnitSystem = isImperial ? 'imperial' : 'metric';
+
+  if (isImperial) {
+    report.fixesApplied.push('Converted imperial (ft) coordinates & openings to meters (× 0.3048).');
+  }
+
+  const ceilRaw = asNum(raw.ceilingHeight ?? raw.ceilingHeightM);
+  const gridRaw = asNum(raw.gridModule ?? raw.gridModuleM);
+  const ceilingHeightM = round3(clamp(ceilRaw !== undefined ? ceilRaw * scale : 2.7432, 2.1, 6));
+  const gridModuleM = round3(clamp(gridRaw !== undefined ? gridRaw * scale : isImperial ? 0.4064 : 0.3, 0.05, 2));
+  const site = healOptionalSite(raw.site, report);
+
+  // Multi-level roomBoxes dialect
+  const rawLevels = Array.isArray(raw.levels) ? raw.levels.slice(0, 8) : [];
+  if (
+    rawLevels.length > 0 &&
+    rawLevels.some((l) => l && typeof l === 'object' && Array.isArray((l as Record<string, unknown>).roomBoxes))
+  ) {
+    const usedLevelIds = new Set<string>();
+    const levels: FloorLevel[] = [];
+
+    for (let i = 0; i < rawLevels.length; i++) {
+      const rl = rawLevels[i];
+      if (!rl || typeof rl !== 'object') continue;
+      const obj = rl as Record<string, unknown>;
+      const rawLevelBoxes = Array.isArray(obj.roomBoxes) ? obj.roomBoxes : [];
+      if (rawLevelBoxes.length === 0) {
+        report.warnings.push(`Skipped empty level #${i + 1}: roomBoxes array is empty.`);
+        continue;
+      }
+      const index = Math.round(clamp(asNum(obj.index) ?? i, -5, 10));
+      const slabRaw =
+        asNum(obj.slabThicknessM) ??
+        (asNum(obj.slabThickness) !== undefined ? asNum(obj.slabThickness)! * scale : 0.24);
+      const slabThicknessM = round3(clamp(slabRaw, 0.1, 0.8));
+      const storyRaw =
+        asNum(obj.storyHeightM) ??
+        (asNum(obj.storyHeight) !== undefined
+          ? asNum(obj.storyHeight)! * scale
+          : ceilingHeightM + slabThicknessM);
+      const storyHeightM = round3(clamp(storyRaw, 2.1, 6));
+      const elevRaw =
+        asNum(obj.elevationM) ??
+        (asNum(obj.elevation) !== undefined ? asNum(obj.elevation)! * scale : index * storyHeightM);
+      const elevationM = round3(clamp(elevRaw, -15, 30));
+      const name = sanitizeText(
+        obj.name,
+        index < 0 ? `Lower Level B${Math.abs(index)}` : `Level ${index + 1}`,
+        60,
+      );
+      const id = ensureUniqueId(
+        sanitizeId(obj.id, `level_${index < 0 ? `b${Math.abs(index)}` : index + 1}`),
+        usedLevelIds,
+      );
+      const idPrefix = rawLevels.length > 1 ? id : '';
+      const labelSuffix = rawLevels.length > 1 ? ` [${name}]` : '';
+      const boxes = parseRawRoomBoxes(rawLevelBoxes, scale, report, labelSuffix);
+      if (boxes.length === 0) {
+        report.warnings.push(`Skipped level "${name}": no valid roomBoxes remained.`);
+        continue;
+      }
+      const entities = compileBoxesToEntities(
+        boxes,
+        Math.max(2.1, storyHeightM - slabThicknessM),
+        [],
+        report,
+        idPrefix,
+        labelSuffix,
+      );
+      const stairs = healStairs(obj.stairs, report, scale, storyHeightM, idPrefix, labelSuffix);
+      const voids = healVoids(obj.voids, report, scale, idPrefix, labelSuffix);
+
+      levels.push({
+        id,
+        name,
+        index,
+        elevationM,
+        storyHeightM,
+        slabThicknessM,
+        walls: entities.walls,
+        openings: entities.openings,
+        rooms: entities.rooms,
+        furniture: entities.furniture,
+        stairs,
+        voids,
+      });
+    }
+
+    if (levels.length === 0) {
+      report.errors.push('No valid levels with roomBoxes remained after sanitization.');
+      return null;
+    }
+
+    levels.sort((a, b) => a.elevationM - b.elevationM || a.index - b.index);
+    const activeLevelId = (levels.find((l) => l.index === 0) ?? levels[0]!).id;
+    report.fixesApplied.push(`Compiled ${levels.length} floor level(s) from roomBoxes shorthand.`);
+
+    const multiPlan: PlinthPlan = {
+      schemaVersion: levels.length > 1 || Boolean(site) ? 2 : 1,
+      meta: {
+        id: `plan_${Date.now().toString(36)}`,
+        name: sanitizeText(raw.name, 'Agent Multi-Level Plan', 100),
+        description:
+          typeof raw.description === 'string'
+            ? sanitizeText(raw.description, '', 500) || undefined
+            : undefined,
+        units,
+        ceilingHeightM,
+        gridModuleM,
+        source: {
+          kind: 'agent-import',
+          prompt:
+            typeof raw.prompt === 'string' ? sanitizeText(raw.prompt, '', 1000) || undefined : undefined,
+          model:
+            typeof raw.model === 'string' ? sanitizeText(raw.model, '', 120) || undefined : undefined,
+          notes: [`Compiled ${levels.length} level(s) from agent roomBoxes shorthand.`],
+        },
+        updatedAt: new Date().toISOString(),
+      },
+      walls: [],
+      openings: [],
+      rooms: [],
+      furniture: [],
+      stairs: [],
+      voids: [],
+      measurements: [],
+      levels,
+      activeLevelId,
+      ...(site ? { site } : {}),
+    };
+
+    return syncActiveLevelFields(multiPlan, activeLevelId);
+  }
+
+  // Flat single-level roomBoxes dialect
+  const rawBoxes = Array.isArray(raw.roomBoxes) ? raw.roomBoxes.slice(0, 150) : [];
+  if (rawBoxes.length === 0) {
+    report.errors.push('roomBoxes array is empty.');
+    return null;
+  }
+
+  const boxes = parseRawRoomBoxes(rawBoxes, scale, report);
   if (boxes.length === 0) {
     report.errors.push('No valid roomBoxes remained after sanitization.');
     return null;
   }
 
-  const ceilRaw = asNum(raw.ceilingHeight ?? raw.ceilingHeightM);
-  const gridRaw = asNum(raw.gridModule ?? raw.gridModuleM);
-
-  return compileBoxesToPlan(
+  const plan = compileBoxesToPlan(
     boxes,
     {
       name: sanitizeText(raw.name, 'Agent Room-Box Plan', 100),
       description: typeof raw.description === 'string' ? sanitizeText(raw.description, '', 500) || undefined : undefined,
       units,
-      ceilingHeightM: ceilRaw !== undefined ? ceilRaw * scale : 2.7432,
-      gridModuleM: gridRaw !== undefined ? gridRaw * scale : isImperial ? 0.4064 : 0.3,
+      ceilingHeightM,
+      gridModuleM,
       sourceKind: 'agent-import',
       prompt: typeof raw.prompt === 'string' ? sanitizeText(raw.prompt, '', 1000) || undefined : undefined,
       model: typeof raw.model === 'string' ? sanitizeText(raw.model, '', 120) || undefined : undefined,
@@ -1257,6 +1653,16 @@ function compileRoomBoxesDialect(raw: Record<string, unknown>, report: ImportHea
     [],
     report,
   );
+
+  const stairs = healStairs(raw.stairs, report, scale, ceilingHeightM + 0.24);
+  const voids = healVoids(raw.voids, report, scale);
+  if (stairs.length > 0) plan.stairs = stairs;
+  if (voids.length > 0) plan.voids = voids;
+  if (site) {
+    plan.site = site;
+    plan.schemaVersion = 2;
+  }
+  return plan;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1494,18 +1900,27 @@ export function parseAndHealPlanInput(rawInput: string | unknown): ImportHealRes
   const obj = data as Record<string, unknown>;
   let candidate: PlinthPlan | null = null;
 
-  if (Array.isArray(obj.roomBoxes)) {
+  const hasRoomBoxLevels =
+    Array.isArray(obj.levels) &&
+    obj.levels.some(
+      (l) => l && typeof l === 'object' && Array.isArray((l as Record<string, unknown>).roomBoxes),
+    );
+
+  if (Array.isArray(obj.roomBoxes) || hasRoomBoxLevels) {
     report.dialect = 'room-boxes';
     candidate = compileRoomBoxesDialect(obj, report);
   } else if (
     obj.schema_version === 1 &&
     Array.isArray(obj.rooms) &&
-    !Array.isArray(obj.walls)
+    !Array.isArray(obj.walls) &&
+    !Array.isArray(obj.levels)
   ) {
     report.dialect = 'cad-spec-v1';
     candidate = compileCadSpecDialect(obj, report);
   } else if (
     obj.schemaVersion === 1 ||
+    obj.schemaVersion === 2 ||
+    Array.isArray(obj.levels) ||
     Array.isArray(obj.walls) ||
     (Array.isArray(obj.rooms) && obj.rooms.some((r) => r && typeof r === 'object' && Array.isArray((r as Record<string, unknown>).polygon)))
   ) {
@@ -1513,7 +1928,7 @@ export function parseAndHealPlanInput(rawInput: string | unknown): ImportHealRes
     candidate = healNativePlan(obj, report);
   } else {
     report.errors.push(
-      'Unrecognized floorplan dialect. Expected plinth.plan.v1, roomBoxes shorthand, or cad-spec-v1.',
+      'Unrecognized floorplan dialect. Expected plinth.plan.v1/v2, roomBoxes shorthand, or cad-spec-v1.',
     );
     return { ok: false, report };
   }
@@ -1531,11 +1946,20 @@ export function parseAndHealPlanInput(rawInput: string | unknown): ImportHealRes
   }
 
   const plan = validated.data;
+  const levelsForStats = plan.levels && plan.levels.length > 0 ? plan.levels : [plan];
+  const totalWalls = levelsForStats.reduce((sum, l) => sum + l.walls.length, 0);
+  const totalOpenings = levelsForStats.reduce((sum, l) => sum + l.openings.length, 0);
+  const totalRooms = levelsForStats.reduce((sum, l) => sum + l.rooms.length, 0);
+  const totalFurniture = levelsForStats.reduce((sum, l) => sum + l.furniture.length, 0);
+  const totalStairs = levelsForStats.reduce((sum, l) => sum + (l.stairs?.length ?? 0), 0);
+
   report.stats = {
-    walls: plan.walls.length,
-    openings: plan.openings.length,
-    rooms: plan.rooms.length,
-    furniture: plan.furniture.length,
+    levels: levelsForStats.length,
+    walls: totalWalls,
+    openings: totalOpenings,
+    rooms: totalRooms,
+    furniture: totalFurniture,
+    stairs: totalStairs,
   };
 
   return { ok: true, plan, report };

@@ -18,6 +18,7 @@ export const FLOOR_MATERIAL_IDS = [
 export const ROOM_ZONES = ['public', 'private', 'service', 'circulation', 'exterior'];
 export const OPENING_KINDS = ['door', 'window', 'sliding-door', 'archway'];
 export const OPENING_SWINGS = ['left-in', 'right-in', 'left-out', 'right-out', 'double', 'none'];
+export const STAIR_SHAPES = ['straight', 'l-turn', 'u-turn'];
 export const FURNITURE_DEFAULTS = {
   'sofa-3seat': [2.1, 0.9, 0.85, '#7b8288'],
   'sofa-sectional': [2.65, 1.65, 0.85, '#6f7782'],
@@ -68,6 +69,7 @@ const FLOOR_MATERIAL_SET = new Set(FLOOR_MATERIAL_IDS);
 const ROOM_ZONE_SET = new Set(ROOM_ZONES);
 const OPENING_KIND_SET = new Set(OPENING_KINDS);
 const OPENING_SWING_SET = new Set(OPENING_SWINGS);
+const STAIR_SHAPE_SET = new Set(STAIR_SHAPES);
 
 const FURNITURE_ALIAS_RULES = [
   [/\bsectional\b|\bl[- ]?sofa\b|\bcorner sofa\b/, 'sofa-sectional'],
@@ -328,7 +330,152 @@ function parseDir(v) {
   return null;
 }
 
-function compileBoxes(boxes, metaInput, extraDoors, report) {
+function healStairsList(rawStairs, report, scale = 1, defaultRiseM = 2.95, idPrefix = '', labelSuffix = '') {
+  if (!Array.isArray(rawStairs)) return [];
+  const used = new Set();
+  const out = [];
+  for (let i = 0; i < Math.min(rawStairs.length, 40); i++) {
+    const rs = rawStairs[i];
+    if (!rs || typeof rs !== 'object') continue;
+    const x = asNum(rs.x);
+    const y = asNum(rs.y);
+    if (x === undefined || y === undefined) {
+      report.warnings.push(`Skipped stair #${i + 1}${labelSuffix}: missing x/y coordinates.`);
+      continue;
+    }
+    const widthM = r3(clamp(asNum(rs.widthM) ?? (asNum(rs.width) !== undefined ? asNum(rs.width) * scale : 1.0), 0.7, 4));
+    const runLengthM = r3(clamp(asNum(rs.runLengthM) ?? (asNum(rs.runLength) !== undefined ? asNum(rs.runLength) * scale : 3.4), 1.0, 12));
+    const riseM = r3(clamp(asNum(rs.riseM) ?? (asNum(rs.rise) !== undefined ? asNum(rs.rise) * scale : defaultRiseM), 0.3, 6));
+    const shapeRaw = typeof rs.shape === 'string' ? rs.shape.trim().toLowerCase() : 'straight';
+    const shape = STAIR_SHAPE_SET.has(shapeRaw) ? shapeRaw : 'straight';
+    const riserCount = Math.round(clamp(asNum(rs.riserCount) ?? Math.max(2, Math.round(riseM / 0.18)), 2, 36));
+    const baseId = sanitizeId(rs.id, `stair_${i + 1}`);
+    const id = uniqueId(idPrefix ? `${idPrefix}_${baseId}` : baseId, used);
+    out.push({
+      id,
+      x: r3(clamp(x * scale, -200, 200)),
+      y: r3(clamp(y * scale, -200, 200)),
+      widthM,
+      runLengthM,
+      riseM,
+      rotationDeg: r3(clamp(asNum(rs.rotationDeg ?? rs.rotation) ?? 0, -360, 360)),
+      shape,
+      riserCount,
+      ...(typeof rs.connectsToLevelId === 'string' && rs.connectsToLevelId.trim()
+        ? { connectsToLevelId: sanitizeId(rs.connectsToLevelId, '') }
+        : {}),
+    });
+  }
+  return out;
+}
+
+function healVoidsList(rawVoids, report, scale = 1, idPrefix = '', labelSuffix = '') {
+  if (!Array.isArray(rawVoids)) return [];
+  const used = new Set();
+  const out = [];
+  for (let i = 0; i < Math.min(rawVoids.length, 40); i++) {
+    const rv = rawVoids[i];
+    if (!rv || typeof rv !== 'object') continue;
+    const poly = (Array.isArray(rv.polygon) ? rv.polygon.slice(0, 64) : [])
+      .filter((p) => Array.isArray(p) && asNum(p[0]) !== undefined && asNum(p[1]) !== undefined)
+      .map((p) => [r3(clamp(asNum(p[0]) * scale, -200, 200)), r3(clamp(asNum(p[1]) * scale, -200, 200))]);
+    if (poly.length < 3) {
+      report.warnings.push(`Skipped void #${i + 1}${labelSuffix}: polygon has fewer than 3 vertices.`);
+      continue;
+    }
+    const baseId = sanitizeId(rv.id, `void_${i + 1}`);
+    out.push({
+      id: uniqueId(idPrefix ? `${idPrefix}_${baseId}` : baseId, used),
+      ...(typeof rv.name === 'string' ? { name: sanitizeText(rv.name, '', 80) } : {}),
+      polygon: poly,
+    });
+  }
+  return out;
+}
+
+function parseBoxList(rawBoxes, scale, report, labelSuffix = '') {
+  const boxes = [];
+  for (let i = 0; i < Math.min(rawBoxes.length, 150); i++) {
+    const rb = rawBoxes[i];
+    if (!rb || typeof rb !== 'object') continue;
+    const x = asNum(rb.x);
+    const y = asNum(rb.y);
+    const w = asNum(rb.width ?? rb.w);
+    const d = asNum(rb.depth ?? rb.h);
+    if (x === undefined || y === undefined || w === undefined || d === undefined || w <= 0 || d <= 0) {
+      report.warnings.push(`Skipped roomBox #${i + 1}${labelSuffix}: invalid dimensions.`);
+      continue;
+    }
+    const name = sanitizeText(rb.name, `Room ${i + 1}`, 80);
+    const zone = resolveZone(rb.zone, name);
+    const openings = [];
+    for (const [arr, defKind] of [[rb.doors, 'door'], [rb.windows, 'window']]) {
+      if (!Array.isArray(arr)) continue;
+      for (const op of arr.slice(0, 40)) {
+        if (!op || typeof op !== 'object') continue;
+        const wall = parseDir(op.wall);
+        if (!wall) continue;
+        const kind = OPENING_KIND_SET.has(op.kind) ? op.kind : defKind;
+        const off = asNum(op.offset ?? op.offsetM);
+        const ow = asNum(op.width ?? op.widthM);
+        const oh = asNum(op.height ?? op.heightM);
+        const os = asNum(op.sillHeight ?? op.sillHeightM);
+        openings.push({
+          wall,
+          kind,
+          offsetM: off !== undefined ? off * scale : undefined,
+          widthM: ow !== undefined ? ow * scale : undefined,
+          heightM: oh !== undefined ? oh * scale : undefined,
+          sillHeightM: os !== undefined ? os * scale : undefined,
+          swing: OPENING_SWING_SET.has(op.swing) ? op.swing : undefined,
+        });
+      }
+    }
+    const furniture = [];
+    if (Array.isArray(rb.furniture)) {
+      for (const rf of rb.furniture.slice(0, 60)) {
+        if (typeof rf === 'string') {
+          const cid = resolveFurniture(rf);
+          if (cid) furniture.push({ catalogId: cid });
+        } else if (rf && typeof rf === 'object') {
+          const cid = resolveFurniture(rf.catalogId ?? rf.type ?? rf.name);
+          if (!cid) continue;
+          const fx = asNum(rf.x);
+          const fy = asNum(rf.y);
+          const fw = asNum(rf.width ?? rf.widthM);
+          const fd = asNum(rf.depth ?? rf.depthM);
+          const fh = asNum(rf.height ?? rf.heightM);
+          furniture.push({
+            catalogId: cid,
+            x: fx !== undefined ? fx * scale : undefined,
+            y: fy !== undefined ? fy * scale : undefined,
+            rotationDeg: asNum(rf.rotationDeg ?? rf.rotation),
+            widthM: fw !== undefined ? fw * scale : undefined,
+            depthM: fd !== undefined ? fd * scale : undefined,
+            heightM: fh !== undefined ? fh * scale : undefined,
+            color: sanitizeHex(rf.color),
+          });
+        }
+      }
+    }
+    boxes.push({
+      id: sanitizeId(rb.id, `room_${i + 1}`),
+      name,
+      zone,
+      x: x * scale,
+      y: y * scale,
+      width: w * scale,
+      depth: d * scale,
+      floorMaterial: resolveMaterial(rb.floorMaterial ?? rb.material, zone),
+      fflOffsetM: (asNum(rb.fflOffset ?? rb.fflOffsetM) ?? 0) * scale,
+      openings,
+      furniture,
+    });
+  }
+  return boxes;
+}
+
+function compileBoxesEntities(boxes, ceilingHeightM, extraDoors, report, idPrefix = '', labelSuffix = '') {
   const usedW = new Set();
   const usedO = new Set();
   const usedR = new Set();
@@ -338,7 +485,7 @@ function compileBoxes(boxes, metaInput, extraDoors, report) {
   const edges = [];
 
   for (const box of boxes) {
-    const rid = uniqueId(box.id, usedR);
+    const rid = uniqueId(idPrefix ? `${idPrefix}_${box.id}` : box.id, usedR);
     const x0 = r3(box.x);
     const y0 = r3(box.y);
     const x1 = r3(box.x + box.width);
@@ -440,7 +587,7 @@ function compileBoxes(boxes, metaInput, extraDoors, report) {
         const ext = count === 1;
         const c = r3(g.coord);
         out.push({
-          id: uniqueId(ext ? 'w_ext' : 'w_int', usedW),
+          id: uniqueId(`${idPrefix ? `${idPrefix}_` : ''}${ext ? 'w_ext' : 'w_int'}`, usedW),
           start: axis === 'h' ? [s, c] : [c, s],
           end: axis === 'h' ? [e, c] : [c, e],
           thicknessM: ext ? 0.2 : 0.12,
@@ -465,14 +612,15 @@ function compileBoxes(boxes, metaInput, extraDoors, report) {
       (o) => o.wallId === wall.id && o.kind === kind && Math.abs(o.offsetM + o.widthM / 2 - (offsetM + widthM / 2)) < 0.35,
     );
     if (dup) return false;
+    const baseOp = kind === 'window' ? 'win' : kind === 'sliding-door' ? 'sld' : 'dr';
     openings.push({
-      id: uniqueId(kind === 'window' ? 'win' : kind === 'sliding-door' ? 'sld' : 'dr', usedO),
+      id: uniqueId(idPrefix ? `${idPrefix}_${baseOp}` : baseOp, usedO),
       wallId: wall.id,
       kind,
       offsetM,
       widthM,
-      heightM: r3(clamp(heightM, 0.3, Math.min(4.5, metaInput.ceilingHeightM - 0.1))),
-      sillHeightM: r3(clamp(sillHeightM, 0, Math.max(0, metaInput.ceilingHeightM - 0.4))),
+      heightM: r3(clamp(heightM, 0.3, Math.min(4.5, ceilingHeightM - 0.1))),
+      sillHeightM: r3(clamp(sillHeightM, 0, Math.max(0, ceilingHeightM - 0.4))),
       swing,
       openRatio: clamp(openRatio, 0, 1),
     });
@@ -499,7 +647,7 @@ function compileBoxes(boxes, metaInput, extraDoors, report) {
         return worldCenter >= minP - 0.05 && worldCenter <= maxP + 0.05;
       });
       if (!host) {
-        report.warnings.push(`Could not match ${op.kind} on ${op.wall} edge of "${box.name}".`);
+        report.warnings.push(`Could not match ${op.kind} on ${op.wall} edge of "${box.name}"${labelSuffix}.`);
         continue;
       }
       const hostStart = axis === 'h' ? host.start[0] : host.start[1];
@@ -532,8 +680,17 @@ function compileBoxes(boxes, metaInput, extraDoors, report) {
     }
   }
 
-  report.fixesApplied.push(`Compiled ${boxes.length} room box(es) into ${walls.length} deduplicated wall segment(s).`);
+  report.fixesApplied.push(`Compiled ${boxes.length} room box(es)${labelSuffix} into ${walls.length} deduplicated wall segment(s).`);
+  return { walls, openings, rooms, furniture };
+}
 
+function compileBoxes(boxes, metaInput, extraDoors, report) {
+  const { walls, openings, rooms, furniture } = compileBoxesEntities(
+    boxes,
+    metaInput.ceilingHeightM,
+    extraDoors,
+    report,
+  );
   return {
     schemaVersion: 1,
     meta: {
@@ -554,8 +711,131 @@ function compileBoxes(boxes, metaInput, extraDoors, report) {
     openings,
     rooms,
     furniture,
+    stairs: [],
+    voids: [],
     measurements: [],
   };
+}
+
+function healNativeLevel(rawObj, report, labelSuffix = '') {
+  const anchors = [];
+  const snap = (p) => {
+    for (const a of anchors) {
+      if (segLen(p, a) > 1e-4 && segLen(p, a) <= SNAP_TOL_M) return [a[0], a[1]];
+    }
+    const c = [r3(clamp(p[0], -200, 200)), r3(clamp(p[1], -200, 200))];
+    anchors.push(c);
+    return c;
+  };
+  const usedW = new Set();
+  const lenMap = new Map();
+  const remap = new Map();
+  const walls = [];
+  for (let i = 0; i < (Array.isArray(rawObj.walls) ? Math.min(rawObj.walls.length, 600) : 0); i++) {
+    const rw = rawObj.walls[i];
+    if (!rw || !Array.isArray(rw.start) || !Array.isArray(rw.end)) continue;
+    const sx = asNum(rw.start[0]);
+    const sy = asNum(rw.start[1]);
+    const ex = asNum(rw.end[0]);
+    const ey = asNum(rw.end[1]);
+    if ([sx, sy, ex, ey].some((v) => v === undefined)) continue;
+    const start = snap([sx, sy]);
+    const end = snap([ex, ey]);
+    const len = segLen(start, end);
+    if (len < MIN_WALL_LEN_M) {
+      report.warnings.push(`Dropped tiny/zero-length wall #${i + 1}${labelSuffix}.`);
+      continue;
+    }
+    const id = uniqueId(sanitizeId(rw.id, `w_${i + 1}`), usedW);
+    if (typeof rw.id === 'string') remap.set(rw.id, id);
+    lenMap.set(id, len);
+    const baseElev = asNum(rw.baseElevationM);
+    const heightM = asNum(rw.heightM);
+    walls.push({
+      id,
+      start,
+      end,
+      thicknessM: r3(clamp(asNum(rw.thicknessM) ?? 0.14, 0.05, 0.8)),
+      ...(heightM !== undefined ? { heightM: r3(clamp(heightM, 0.4, 8)) } : {}),
+      ...(baseElev !== undefined ? { baseElevationM: r3(clamp(baseElev, -10, 20)) } : {}),
+      structural: Boolean(rw.structural),
+      exterior: Boolean(rw.exterior),
+      ...(sanitizeHex(rw.finishColor) ? { finishColor: sanitizeHex(rw.finishColor) } : {}),
+    });
+  }
+  const usedO = new Set();
+  const openings = [];
+  for (let i = 0; i < (Array.isArray(rawObj.openings) ? Math.min(rawObj.openings.length, 400) : 0); i++) {
+    const ro = rawObj.openings[i];
+    if (!ro || typeof ro !== 'object') continue;
+    const wid = remap.get(ro.wallId) ?? (lenMap.has(ro.wallId) ? ro.wallId : null);
+    if (!wid) {
+      report.warnings.push(`Dropped dangling opening #${i + 1}${labelSuffix}.`);
+      continue;
+    }
+    const wl = lenMap.get(wid);
+    const kind = OPENING_KIND_SET.has(ro.kind) ? ro.kind : 'door';
+    const def = defaultOpening(kind);
+    const widthM = r3(clamp(asNum(ro.widthM) ?? def.widthM, 0.3, Math.min(8, wl)));
+    const offsetM = r3(clamp(asNum(ro.offsetM) ?? 0, 0, Math.max(0, wl - widthM)));
+    openings.push({
+      id: uniqueId(sanitizeId(ro.id, `op_${i + 1}`), usedO),
+      wallId: wid,
+      kind,
+      offsetM,
+      widthM,
+      heightM: r3(clamp(asNum(ro.heightM) ?? def.heightM, 0.3, 4.5)),
+      sillHeightM: r3(clamp(asNum(ro.sillHeightM) ?? def.sillHeightM, 0, 3.5)),
+      swing: OPENING_SWING_SET.has(ro.swing) ? ro.swing : def.swing,
+      openRatio: clamp(asNum(ro.openRatio) ?? def.openRatio, 0, 1),
+    });
+  }
+  const usedR = new Set();
+  const rooms = [];
+  for (let i = 0; i < (Array.isArray(rawObj.rooms) ? Math.min(rawObj.rooms.length, 150) : 0); i++) {
+    const rr = rawObj.rooms[i];
+    if (!rr || !Array.isArray(rr.polygon)) continue;
+    const polygon = rr.polygon
+      .slice(0, 64)
+      .filter((p) => Array.isArray(p) && asNum(p[0]) !== undefined && asNum(p[1]) !== undefined)
+      .map((p) => [r3(clamp(asNum(p[0]), -200, 200)), r3(clamp(asNum(p[1]), -200, 200))]);
+    if (polygon.length < 3) continue;
+    const name = sanitizeText(rr.name, `Room ${i + 1}`, 80);
+    const zone = resolveZone(rr.zone, name);
+    rooms.push({
+      id: uniqueId(sanitizeId(rr.id, `room_${i + 1}`), usedR),
+      name,
+      zone,
+      polygon,
+      floorMaterial: resolveMaterial(rr.floorMaterial, zone),
+      fflOffsetM: r3(clamp(asNum(rr.fflOffsetM) ?? 0, -1.5, 3)),
+    });
+  }
+  const usedF = new Set();
+  const furniture = [];
+  for (let i = 0; i < (Array.isArray(rawObj.furniture) ? Math.min(rawObj.furniture.length, 400) : 0); i++) {
+    const rf = rawObj.furniture[i];
+    if (!rf || typeof rf !== 'object') continue;
+    const cid = resolveFurniture(rf.catalogId ?? rf.type ?? rf.name);
+    const x = asNum(rf.x);
+    const y = asNum(rf.y);
+    if (!cid || x === undefined || y === undefined) continue;
+    const def = FURNITURE_DEFAULTS[cid];
+    furniture.push({
+      id: uniqueId(sanitizeId(rf.id, `furn_${i + 1}`), usedF),
+      catalogId: cid,
+      x: r3(clamp(x, -200, 200)),
+      y: r3(clamp(y, -200, 200)),
+      rotationDeg: r3(clamp(asNum(rf.rotationDeg) ?? 0, -360, 360)),
+      widthM: r3(clamp(asNum(rf.widthM) ?? def[0], 0.05, 100)),
+      depthM: r3(clamp(asNum(rf.depthM) ?? def[1], 0.05, 100)),
+      heightM: r3(clamp(asNum(rf.heightM) ?? def[2], 0.02, 100)),
+      color: sanitizeHex(rf.color) ?? def[3],
+    });
+  }
+  const stairs = healStairsList(rawObj.stairs, report, 1, 2.95, '', labelSuffix);
+  const voids = healVoidsList(rawObj.voids, report, 1, '', labelSuffix);
+  return { walls, openings, rooms, furniture, stairs, voids };
 }
 
 export function healAndCompilePlan(rawInput, sourceKind = 'agent-import', extraMeta = {}) {
@@ -564,7 +844,7 @@ export function healAndCompilePlan(rawInput, sourceKind = 'agent-import', extraM
     fixesApplied: [],
     warnings: [],
     errors: [],
-    stats: { walls: 0, openings: 0, rooms: 0, furniture: 0 },
+    stats: { levels: 1, walls: 0, openings: 0, rooms: 0, furniture: 0, stairs: 0 },
   };
 
   if (typeof rawInput !== 'string') {
@@ -586,110 +866,100 @@ export function healAndCompilePlan(rawInput, sourceKind = 'agent-import', extraM
   const obj = parsed.data;
   let plan = null;
 
-  if (Array.isArray(obj.roomBoxes)) {
+  const hasRoomBoxLevels =
+    Array.isArray(obj.levels) &&
+    obj.levels.some((l) => l && typeof l === 'object' && Array.isArray(l.roomBoxes));
+
+  if (Array.isArray(obj.roomBoxes) || hasRoomBoxLevels) {
     report.dialect = 'room-boxes';
     const unitRaw = typeof obj.units === 'string' ? obj.units.trim().toLowerCase() : 'm';
     const isImp = unitRaw === 'ft' || unitRaw === 'imperial' || unitRaw === 'feet';
     const scale = isImp ? FT_TO_M : 1;
     if (isImp) report.fixesApplied.push('Converted imperial (ft) coordinates to meters.');
+    const ceilingHeightM = r3(clamp((asNum(obj.ceilingHeight ?? obj.ceilingHeightM) ?? (isImp ? 9 : 2.75)) * scale, 2.1, 6));
+    const gridModuleM = isImp ? 0.4064 : 0.3;
 
-    const boxes = [];
-    for (let i = 0; i < Math.min(obj.roomBoxes.length, 150); i++) {
-      const rb = obj.roomBoxes[i];
-      if (!rb || typeof rb !== 'object') continue;
-      const x = asNum(rb.x);
-      const y = asNum(rb.y);
-      const w = asNum(rb.width ?? rb.w);
-      const d = asNum(rb.depth ?? rb.h);
-      if (x === undefined || y === undefined || w === undefined || d === undefined || w <= 0 || d <= 0) {
-        report.warnings.push(`Skipped roomBox #${i + 1}: invalid dimensions.`);
-        continue;
+    if (hasRoomBoxLevels) {
+      const usedLevelIds = new Set();
+      const levels = [];
+      for (let i = 0; i < Math.min(obj.levels.length, 8); i++) {
+        const rl = obj.levels[i];
+        if (!rl || typeof rl !== 'object' || !Array.isArray(rl.roomBoxes) || rl.roomBoxes.length === 0) continue;
+        const index = Math.round(clamp(asNum(rl.index) ?? i, -5, 10));
+        const slabThicknessM = r3(clamp(asNum(rl.slabThicknessM) ?? (asNum(rl.slabThickness) !== undefined ? asNum(rl.slabThickness) * scale : 0.24), 0.1, 0.8));
+        const storyHeightM = r3(clamp(asNum(rl.storyHeightM) ?? (asNum(rl.storyHeight) !== undefined ? asNum(rl.storyHeight) * scale : ceilingHeightM + slabThicknessM), 2.1, 6));
+        const elevationM = r3(clamp(asNum(rl.elevationM) ?? (asNum(rl.elevation) !== undefined ? asNum(rl.elevation) * scale : index * storyHeightM), -15, 30));
+        const name = sanitizeText(rl.name, index < 0 ? `Lower Level B${Math.abs(index)}` : `Level ${index + 1}`, 60);
+        const id = uniqueId(sanitizeId(rl.id, `level_${index < 0 ? `b${Math.abs(index)}` : index + 1}`), usedLevelIds);
+        const idPrefix = obj.levels.length > 1 ? id : '';
+        const labelSuffix = obj.levels.length > 1 ? ` [${name}]` : '';
+        const boxes = parseBoxList(rl.roomBoxes, scale, report, labelSuffix);
+        if (boxes.length === 0) continue;
+        const ents = compileBoxesEntities(boxes, Math.max(2.1, storyHeightM - slabThicknessM), [], report, idPrefix, labelSuffix);
+        const stairs = healStairsList(rl.stairs, report, scale, storyHeightM, idPrefix, labelSuffix);
+        const voids = healVoidsList(rl.voids, report, scale, idPrefix, labelSuffix);
+        levels.push({ id, name, index, elevationM, storyHeightM, slabThicknessM, ...ents, stairs, voids });
       }
-      const name = sanitizeText(rb.name, `Room ${i + 1}`, 80);
-      const zone = resolveZone(rb.zone, name);
-      const openings = [];
-      for (const [arr, defKind] of [[rb.doors, 'door'], [rb.windows, 'window']]) {
-        if (!Array.isArray(arr)) continue;
-        for (const op of arr.slice(0, 40)) {
-          if (!op || typeof op !== 'object') continue;
-          const wall = parseDir(op.wall);
-          if (!wall) continue;
-          const kind = OPENING_KIND_SET.has(op.kind) ? op.kind : defKind;
-          const off = asNum(op.offset ?? op.offsetM);
-          const ow = asNum(op.width ?? op.widthM);
-          const oh = asNum(op.height ?? op.heightM);
-          const os = asNum(op.sillHeight ?? op.sillHeightM);
-          openings.push({
-            wall,
-            kind,
-            offsetM: off !== undefined ? off * scale : undefined,
-            widthM: ow !== undefined ? ow * scale : undefined,
-            heightM: oh !== undefined ? oh * scale : undefined,
-            sillHeightM: os !== undefined ? os * scale : undefined,
-            swing: OPENING_SWING_SET.has(op.swing) ? op.swing : undefined,
-          });
-        }
+      if (levels.length === 0) {
+        report.errors.push('No valid levels with roomBoxes found.');
+        return { ok: false, report };
       }
-      const furniture = [];
-      if (Array.isArray(rb.furniture)) {
-        for (const rf of rb.furniture.slice(0, 60)) {
-          if (typeof rf === 'string') {
-            const cid = resolveFurniture(rf);
-            if (cid) furniture.push({ catalogId: cid });
-          } else if (rf && typeof rf === 'object') {
-            const cid = resolveFurniture(rf.catalogId ?? rf.type ?? rf.name);
-            if (!cid) continue;
-            const fx = asNum(rf.x);
-            const fy = asNum(rf.y);
-            const fw = asNum(rf.width ?? rf.widthM);
-            const fd = asNum(rf.depth ?? rf.depthM);
-            const fh = asNum(rf.height ?? rf.heightM);
-            furniture.push({
-              catalogId: cid,
-              x: fx !== undefined ? fx * scale : undefined,
-              y: fy !== undefined ? fy * scale : undefined,
-              rotationDeg: asNum(rf.rotationDeg ?? rf.rotation),
-              widthM: fw !== undefined ? fw * scale : undefined,
-              depthM: fd !== undefined ? fd * scale : undefined,
-              heightM: fh !== undefined ? fh * scale : undefined,
-              color: sanitizeHex(rf.color),
-            });
-          }
-        }
+      levels.sort((a, b) => a.elevationM - b.elevationM || a.index - b.index);
+      const active = levels.find((l) => l.index === 0) ?? levels[0];
+      plan = {
+        schemaVersion: levels.length > 1 || obj.site ? 2 : 1,
+        meta: {
+          id: `plan_${Date.now().toString(36)}`,
+          name: sanitizeText(obj.name, 'Agent Multi-Level Plan', 100),
+          units: isImp ? 'imperial' : 'metric',
+          ceilingHeightM,
+          gridModuleM,
+          source: {
+            kind: sourceKind,
+            ...(extraMeta.prompt ? { prompt: extraMeta.prompt.slice(0, 1000) } : {}),
+            ...(extraMeta.model ? { model: extraMeta.model.slice(0, 120) } : {}),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        walls: active.walls,
+        openings: active.openings,
+        rooms: active.rooms,
+        furniture: active.furniture,
+        stairs: active.stairs,
+        voids: active.voids,
+        measurements: [],
+        levels,
+        activeLevelId: active.id,
+        ...(obj.site && typeof obj.site === 'object' ? { site: obj.site } : {}),
+      };
+    } else {
+      const boxes = parseBoxList(obj.roomBoxes, scale, report);
+      if (boxes.length === 0) {
+        report.errors.push('No valid roomBoxes found.');
+        return { ok: false, report };
       }
-      boxes.push({
-        id: sanitizeId(rb.id, `room_${i + 1}`),
-        name,
-        zone,
-        x: x * scale,
-        y: y * scale,
-        width: w * scale,
-        depth: d * scale,
-        floorMaterial: resolveMaterial(rb.floorMaterial ?? rb.material, zone),
-        fflOffsetM: (asNum(rb.fflOffset ?? rb.fflOffsetM) ?? 0) * scale,
-        openings,
-        furniture,
-      });
+      plan = compileBoxes(
+        boxes,
+        {
+          name: sanitizeText(obj.name, 'Agent Room-Box Plan', 100),
+          units: isImp ? 'imperial' : 'metric',
+          ceilingHeightM,
+          gridModuleM,
+          sourceKind,
+          prompt: extraMeta.prompt ?? (typeof obj.prompt === 'string' ? sanitizeText(obj.prompt, '', 1000) : undefined),
+          model: extraMeta.model ?? (typeof obj.model === 'string' ? sanitizeText(obj.model, '', 120) : undefined),
+        },
+        [],
+        report,
+      );
+      plan.stairs = healStairsList(obj.stairs, report, scale, ceilingHeightM + 0.24);
+      plan.voids = healVoidsList(obj.voids, report, scale);
+      if (obj.site && typeof obj.site === 'object') {
+        plan.site = obj.site;
+        plan.schemaVersion = 2;
+      }
     }
-    if (boxes.length === 0) {
-      report.errors.push('No valid roomBoxes found.');
-      return { ok: false, report };
-    }
-    plan = compileBoxes(
-      boxes,
-      {
-        name: sanitizeText(obj.name, 'Agent Room-Box Plan', 100),
-        units: isImp ? 'imperial' : 'metric',
-        ceilingHeightM: (asNum(obj.ceilingHeight ?? obj.ceilingHeightM) ?? (isImp ? 9 : 2.75)) * scale,
-        gridModuleM: isImp ? 0.4064 : 0.3,
-        sourceKind,
-        prompt: extraMeta.prompt ?? (typeof obj.prompt === 'string' ? sanitizeText(obj.prompt, '', 1000) : undefined),
-        model: extraMeta.model ?? (typeof obj.model === 'string' ? sanitizeText(obj.model, '', 120) : undefined),
-      },
-      [],
-      report,
-    );
-  } else if (obj.schema_version === 1 && Array.isArray(obj.rooms) && !Array.isArray(obj.walls)) {
+  } else if (obj.schema_version === 1 && Array.isArray(obj.rooms) && !Array.isArray(obj.walls) && !Array.isArray(obj.levels)) {
     report.dialect = 'cad-spec-v1';
     const rawRooms = obj.rooms.slice(0, 150);
     const prelim = rawRooms
@@ -782,147 +1052,76 @@ export function healAndCompilePlan(rawInput, sourceKind = 'agent-import', extraM
       extraDoors,
       report,
     );
-  } else if (obj.schemaVersion === 1 || Array.isArray(obj.walls)) {
+  } else if (obj.schemaVersion === 1 || obj.schemaVersion === 2 || Array.isArray(obj.levels) || Array.isArray(obj.walls)) {
     report.dialect = 'plinth.plan.v1';
     const meta = obj.meta && typeof obj.meta === 'object' ? obj.meta : {};
-    const anchors = [];
-    const snap = (p) => {
-      for (const a of anchors) {
-        if (segLen(p, a) > 1e-4 && segLen(p, a) <= SNAP_TOL_M) return [a[0], a[1]];
-      }
-      const c = [r3(clamp(p[0], -200, 200)), r3(clamp(p[1], -200, 200))];
-      anchors.push(c);
-      return c;
+    const ceilingHeightM = r3(clamp(asNum(meta.ceilingHeightM) ?? 2.7432, 2.1, 6));
+    const planMeta = {
+      id: sanitizeId(meta.id, `plan_${Date.now().toString(36)}`),
+      name: sanitizeText(meta.name, 'Imported Floorplan', 100),
+      units: meta.units === 'metric' ? 'metric' : 'imperial',
+      ceilingHeightM,
+      gridModuleM: r3(clamp(asNum(meta.gridModuleM) ?? 0.4064, 0.05, 2)),
+      source: { kind: meta.source?.kind || sourceKind },
+      updatedAt: typeof meta.updatedAt === 'string' ? meta.updatedAt : new Date().toISOString(),
     };
-    const usedW = new Set();
-    const lenMap = new Map();
-    const remap = new Map();
-    const walls = [];
-    for (let i = 0; i < (Array.isArray(obj.walls) ? Math.min(obj.walls.length, 600) : 0); i++) {
-      const rw = obj.walls[i];
-      if (!rw || !Array.isArray(rw.start) || !Array.isArray(rw.end)) continue;
-      const sx = asNum(rw.start[0]);
-      const sy = asNum(rw.start[1]);
-      const ex = asNum(rw.end[0]);
-      const ey = asNum(rw.end[1]);
-      if ([sx, sy, ex, ey].some((v) => v === undefined)) continue;
-      const start = snap([sx, sy]);
-      const end = snap([ex, ey]);
-      const len = segLen(start, end);
-      if (len < MIN_WALL_LEN_M) {
-        report.warnings.push(`Dropped tiny/zero-length wall #${i + 1}.`);
-        continue;
+
+    const rawLevels = Array.isArray(obj.levels) ? obj.levels.slice(0, 8) : [];
+    if (rawLevels.length > 0) {
+      const usedLevelIds = new Set();
+      const levels = [];
+      for (let i = 0; i < rawLevels.length; i++) {
+        const rl = rawLevels[i];
+        if (!rl || typeof rl !== 'object') continue;
+        const index = Math.round(clamp(asNum(rl.index) ?? i, -5, 10));
+        const slabThicknessM = r3(clamp(asNum(rl.slabThicknessM ?? rl.slabThickness) ?? 0.24, 0.1, 0.8));
+        const storyHeightM = r3(clamp(asNum(rl.storyHeightM ?? rl.storyHeight) ?? ceilingHeightM + slabThicknessM, 2.1, 6));
+        const elevationM = r3(clamp(asNum(rl.elevationM ?? rl.elevation) ?? index * storyHeightM, -15, 30));
+        const name = sanitizeText(rl.name, index < 0 ? `Lower Level B${Math.abs(index)}` : `Level ${index + 1}`, 60);
+        const id = uniqueId(sanitizeId(rl.id, `level_${index < 0 ? `b${Math.abs(index)}` : index + 1}`), usedLevelIds);
+        const ents = healNativeLevel(rl, report, ` [${name}]`);
+        levels.push({ id, name, index, elevationM, storyHeightM, slabThicknessM, ...ents });
       }
-      const id = uniqueId(sanitizeId(rw.id, `w_${i + 1}`), usedW);
-      if (typeof rw.id === 'string') remap.set(rw.id, id);
-      lenMap.set(id, len);
-      walls.push({
-        id,
-        start,
-        end,
-        thicknessM: r3(clamp(asNum(rw.thicknessM) ?? 0.14, 0.05, 0.8)),
-        structural: Boolean(rw.structural),
-        exterior: Boolean(rw.exterior),
-        ...(sanitizeHex(rw.finishColor) ? { finishColor: sanitizeHex(rw.finishColor) } : {}),
-      });
+      levels.sort((a, b) => a.elevationM - b.elevationM || a.index - b.index);
+      const rawActive = typeof obj.activeLevelId === 'string' ? sanitizeId(obj.activeLevelId, '') : '';
+      const active = levels.find((l) => l.id === rawActive) ?? levels.find((l) => l.index === 0) ?? levels[0];
+      plan = {
+        schemaVersion: obj.schemaVersion === 2 || levels.length > 1 || obj.site ? 2 : 1,
+        meta: planMeta,
+        walls: active.walls,
+        openings: active.openings,
+        rooms: active.rooms,
+        furniture: active.furniture,
+        stairs: active.stairs,
+        voids: active.voids,
+        measurements: [],
+        levels,
+        activeLevelId: active.id,
+        ...(obj.site && typeof obj.site === 'object' ? { site: obj.site } : {}),
+      };
+    } else {
+      const single = healNativeLevel(obj, report);
+      plan = {
+        schemaVersion: obj.schemaVersion === 2 || obj.site ? 2 : 1,
+        meta: planMeta,
+        ...single,
+        measurements: [],
+        ...(obj.site && typeof obj.site === 'object' ? { site: obj.site } : {}),
+      };
     }
-    const usedO = new Set();
-    const openings = [];
-    for (let i = 0; i < (Array.isArray(obj.openings) ? Math.min(obj.openings.length, 400) : 0); i++) {
-      const ro = obj.openings[i];
-      if (!ro || typeof ro !== 'object') continue;
-      const wid = remap.get(ro.wallId) ?? (lenMap.has(ro.wallId) ? ro.wallId : null);
-      if (!wid) {
-        report.warnings.push(`Dropped dangling opening #${i + 1}.`);
-        continue;
-      }
-      const wl = lenMap.get(wid);
-      const kind = OPENING_KIND_SET.has(ro.kind) ? ro.kind : 'door';
-      const def = defaultOpening(kind);
-      const widthM = r3(clamp(asNum(ro.widthM) ?? def.widthM, 0.3, Math.min(8, wl)));
-      const offsetM = r3(clamp(asNum(ro.offsetM) ?? 0, 0, Math.max(0, wl - widthM)));
-      openings.push({
-        id: uniqueId(sanitizeId(ro.id, `op_${i + 1}`), usedO),
-        wallId: wid,
-        kind,
-        offsetM,
-        widthM,
-        heightM: r3(clamp(asNum(ro.heightM) ?? def.heightM, 0.3, 4.5)),
-        sillHeightM: r3(clamp(asNum(ro.sillHeightM) ?? def.sillHeightM, 0, 3.5)),
-        swing: OPENING_SWING_SET.has(ro.swing) ? ro.swing : def.swing,
-        openRatio: clamp(asNum(ro.openRatio) ?? def.openRatio, 0, 1),
-      });
-    }
-    const usedR = new Set();
-    const rooms = [];
-    for (let i = 0; i < (Array.isArray(obj.rooms) ? Math.min(obj.rooms.length, 150) : 0); i++) {
-      const rr = obj.rooms[i];
-      if (!rr || !Array.isArray(rr.polygon)) continue;
-      const polygon = rr.polygon
-        .slice(0, 64)
-        .filter((p) => Array.isArray(p) && asNum(p[0]) !== undefined && asNum(p[1]) !== undefined)
-        .map((p) => [r3(clamp(asNum(p[0]), -200, 200)), r3(clamp(asNum(p[1]), -200, 200))]);
-      if (polygon.length < 3) continue;
-      const name = sanitizeText(rr.name, `Room ${i + 1}`, 80);
-      const zone = resolveZone(rr.zone, name);
-      rooms.push({
-        id: uniqueId(sanitizeId(rr.id, `room_${i + 1}`), usedR),
-        name,
-        zone,
-        polygon,
-        floorMaterial: resolveMaterial(rr.floorMaterial, zone),
-        fflOffsetM: r3(clamp(asNum(rr.fflOffsetM) ?? 0, -1.5, 3)),
-      });
-    }
-    const usedF = new Set();
-    const furniture = [];
-    for (let i = 0; i < (Array.isArray(obj.furniture) ? Math.min(obj.furniture.length, 400) : 0); i++) {
-      const rf = obj.furniture[i];
-      if (!rf || typeof rf !== 'object') continue;
-      const cid = resolveFurniture(rf.catalogId ?? rf.type ?? rf.name);
-      const x = asNum(rf.x);
-      const y = asNum(rf.y);
-      if (!cid || x === undefined || y === undefined) continue;
-      const def = FURNITURE_DEFAULTS[cid];
-      furniture.push({
-        id: uniqueId(sanitizeId(rf.id, `furn_${i + 1}`), usedF),
-        catalogId: cid,
-        x: r3(clamp(x, -200, 200)),
-        y: r3(clamp(y, -200, 200)),
-        rotationDeg: r3(clamp(asNum(rf.rotationDeg) ?? 0, -360, 360)),
-        widthM: r3(clamp(asNum(rf.widthM) ?? def[0], 0.05, 100)),
-        depthM: r3(clamp(asNum(rf.depthM) ?? def[1], 0.05, 100)),
-        heightM: r3(clamp(asNum(rf.heightM) ?? def[2], 0.02, 100)),
-        color: sanitizeHex(rf.color) ?? def[3],
-      });
-    }
-    plan = {
-      schemaVersion: 1,
-      meta: {
-        id: sanitizeId(meta.id, `plan_${Date.now().toString(36)}`),
-        name: sanitizeText(meta.name, 'Imported Floorplan', 100),
-        units: meta.units === 'metric' ? 'metric' : 'imperial',
-        ceilingHeightM: r3(clamp(asNum(meta.ceilingHeightM) ?? 2.7432, 2.1, 6)),
-        gridModuleM: r3(clamp(asNum(meta.gridModuleM) ?? 0.4064, 0.05, 2)),
-        source: { kind: meta.source?.kind || sourceKind },
-        updatedAt: typeof meta.updatedAt === 'string' ? meta.updatedAt : new Date().toISOString(),
-      },
-      walls,
-      openings,
-      rooms,
-      furniture,
-      measurements: [],
-    };
   } else {
-    report.errors.push('Unrecognized floorplan dialect. Expected plinth.plan.v1, roomBoxes, or cad-spec-v1.');
+    report.errors.push('Unrecognized floorplan dialect. Expected plinth.plan.v1/v2, roomBoxes, or cad-spec-v1.');
     return { ok: false, report };
   }
 
+  const levelsForStats = Array.isArray(plan.levels) && plan.levels.length > 0 ? plan.levels : [plan];
   report.stats = {
-    walls: plan.walls.length,
-    openings: plan.openings.length,
-    rooms: plan.rooms.length,
-    furniture: plan.furniture.length,
+    levels: levelsForStats.length,
+    walls: levelsForStats.reduce((s, l) => s + l.walls.length, 0),
+    openings: levelsForStats.reduce((s, l) => s + l.openings.length, 0),
+    rooms: levelsForStats.reduce((s, l) => s + l.rooms.length, 0),
+    furniture: levelsForStats.reduce((s, l) => s + l.furniture.length, 0),
+    stairs: levelsForStats.reduce((s, l) => s + (l.stairs?.length ?? 0), 0),
   };
   return { ok: true, plan, report };
 }
@@ -959,109 +1158,166 @@ function ptToSegDist(p, a, b) {
 
 export function auditPlanBasic(plan) {
   const findings = [];
-  if (plan.walls.length === 0 && plan.rooms.length === 0) {
+  const levels = Array.isArray(plan.levels) && plan.levels.length > 0
+    ? plan.levels
+    : [{
+        id: plan.activeLevelId ?? 'level_1',
+        name: 'Level 1',
+        index: 0,
+        walls: plan.walls,
+        openings: plan.openings,
+        rooms: plan.rooms,
+        furniture: plan.furniture,
+        stairs: plan.stairs ?? [],
+        voids: plan.voids ?? [],
+      }];
+  const isMulti = levels.length > 1;
+  const totalEntities = levels.reduce((s, l) => s + l.walls.length + l.rooms.length, 0);
+  if (totalEntities === 0) {
     findings.push({ severity: 'pass', title: 'Empty plan', detail: 'No walls or rooms defined.' });
     return findings;
   }
 
-  // 1. Exterior perimeter closure
-  const deg = new Map();
-  const keyOf = (p) => `${Math.round(p[0] * 100) / 100},${Math.round(p[1] * 100) / 100}`;
-  for (const w of plan.walls) {
-    if (!w.exterior) continue;
-    deg.set(keyOf(w.start), (deg.get(keyOf(w.start)) ?? 0) + 1);
-    deg.set(keyOf(w.end), (deg.get(keyOf(w.end)) ?? 0) + 1);
-  }
-  const dangling = [...deg.entries()].filter(([, count]) => count < 2);
-  if (dangling.length > 0) {
-    findings.push({
-      severity: 'error',
-      title: 'Open exterior perimeter',
-      detail: `${dangling.length} exterior wall endpoint(s) are not closed.`,
-    });
-  } else {
-    findings.push({
-      severity: 'pass',
-      title: 'Watertight exterior shell',
-      detail: 'All exterior wall endpoints meet cleanly.',
-    });
-  }
+  let totalStairs = 0;
+  for (const level of levels) {
+    const tag = isMulti ? `[${level.index < 0 ? `B${Math.abs(level.index)}` : `L${level.index + 1}`}] ` : '';
 
-  // 2. Room areas & bedroom windows
-  const wallMap = new Map(plan.walls.map((w) => [w.id, w]));
-  for (const room of plan.rooms) {
-    if (room.zone === 'exterior') continue;
-    const area = polyArea(room.polygon);
-    const b = polyBounds(room.polygon);
-    const shortSpan = Math.min(b.maxX - b.minX, b.maxY - b.minY);
-    const isHabitable = room.zone === 'public' || room.zone === 'private';
-
-    if (isHabitable && area < 6.5) {
+    // 1. Exterior perimeter closure
+    const deg = new Map();
+    const keyOf = (p) => `${Math.round(p[0] * 100) / 100},${Math.round(p[1] * 100) / 100}`;
+    for (const w of level.walls) {
+      if (!w.exterior) continue;
+      deg.set(keyOf(w.start), (deg.get(keyOf(w.start)) ?? 0) + 1);
+      deg.set(keyOf(w.end), (deg.get(keyOf(w.end)) ?? 0) + 1);
+    }
+    const dangling = [...deg.entries()].filter(([, count]) => count < 2);
+    if (dangling.length > 0) {
       findings.push({
         severity: 'error',
-        title: `Room below IRC R304 minimum: ${room.name}`,
-        detail: `${area.toFixed(1)} m² (${(area * 10.7639).toFixed(0)} sq ft) < 6.5 m² (70 sq ft).`,
+        title: `${tag}Open exterior perimeter`,
+        detail: `${dangling.length} exterior wall endpoint(s) are not closed.`,
       });
-    } else if (isHabitable && shortSpan < 2.13) {
+    } else if (level.walls.some((w) => w.exterior)) {
       findings.push({
-        severity: 'warning',
-        title: `Narrow habitable span: ${room.name}`,
-        detail: `Shortest dimension ${shortSpan.toFixed(2)} m < 2.13 m (7 ft).`,
+        severity: 'pass',
+        title: `${tag}Watertight exterior shell`,
+        detail: 'All exterior wall endpoints meet cleanly.',
       });
     }
 
-    if (/bed|master|primary|suite|sleeping|guest/i.test(room.name)) {
-      let glazingArea = 0;
-      for (const op of plan.openings) {
-        if (op.kind !== 'window' && op.kind !== 'sliding-door') continue;
-        const w = wallMap.get(op.wallId);
-        if (!w || !w.exterior) continue;
-        const len = segLen(w.start, w.end);
-        if (len < 1e-4) continue;
-        const t = (op.offsetM + op.widthM / 2) / len;
-        const mx = w.start[0] + (w.end[0] - w.start[0]) * t;
-        const my = w.start[1] + (w.end[1] - w.start[1]) * t;
-        const onRoom =
-          mx >= b.minX - 0.35 && mx <= b.maxX + 0.35 &&
-          my >= b.minY - 0.35 && my <= b.maxY + 0.35 &&
-          ptToSegDist([mx, my], w.start, w.end) <= 0.35;
-        if (onRoom) glazingArea += op.widthM * op.heightM;
-      }
-      if (glazingArea <= 0) {
+    // 2. Room areas & bedroom windows
+    const wallMap = new Map(level.walls.map((w) => [w.id, w]));
+    for (const room of level.rooms) {
+      if (room.zone === 'exterior') continue;
+      const area = polyArea(room.polygon);
+      const b = polyBounds(room.polygon);
+      const shortSpan = Math.min(b.maxX - b.minX, b.maxY - b.minY);
+      const isHabitable = room.zone === 'public' || room.zone === 'private';
+
+      if (isHabitable && area < 6.5) {
         findings.push({
           severity: 'error',
-          title: `Missing egress window: ${room.name}`,
-          detail: 'Sleeping rooms require at least one exterior window (IRC R310).',
+          title: `${tag}Room below IRC R304 minimum: ${room.name}`,
+          detail: `${area.toFixed(1)} m² (${(area * 10.7639).toFixed(0)} sq ft) < 6.5 m² (70 sq ft).`,
         });
-      } else if (glazingArea < area * 0.08) {
+      } else if (isHabitable && shortSpan < 2.13) {
         findings.push({
           severity: 'warning',
-          title: `Low glazing ratio: ${room.name}`,
-          detail: `Glazing ${glazingArea.toFixed(2)} m² is ${((glazingArea / area) * 100).toFixed(1)}% of floor area (IRC R303 target >= 8%).`,
+          title: `${tag}Narrow habitable span: ${room.name}`,
+          detail: `Shortest dimension ${shortSpan.toFixed(2)} m < 2.13 m (7 ft).`,
+        });
+      }
+
+      if (/bed|master|primary|suite|sleeping|guest/i.test(room.name) && !/bath|wc|closet|laundry|hall|foyer|kitchen|living|dining/i.test(room.name)) {
+        let glazingArea = 0;
+        for (const op of level.openings) {
+          if (op.kind !== 'window' && op.kind !== 'sliding-door') continue;
+          const w = wallMap.get(op.wallId);
+          if (!w || !w.exterior) continue;
+          const len = segLen(w.start, w.end);
+          if (len < 1e-4) continue;
+          const t = (op.offsetM + op.widthM / 2) / len;
+          const mx = w.start[0] + (w.end[0] - w.start[0]) * t;
+          const my = w.start[1] + (w.end[1] - w.start[1]) * t;
+          const onRoom =
+            mx >= b.minX - 0.35 && mx <= b.maxX + 0.35 &&
+            my >= b.minY - 0.35 && my <= b.maxY + 0.35 &&
+            ptToSegDist([mx, my], w.start, w.end) <= 0.35;
+          if (onRoom) glazingArea += op.widthM * op.heightM;
+        }
+        if (glazingArea <= 0) {
+          findings.push({
+            severity: 'error',
+            title: `${tag}Missing egress window: ${room.name}`,
+            detail: 'Sleeping rooms require at least one exterior window (IRC R310).',
+          });
+        } else if (glazingArea < area * 0.08) {
+          findings.push({
+            severity: 'warning',
+            title: `${tag}Low glazing ratio: ${room.name}`,
+            detail: `Glazing ${glazingArea.toFixed(2)} m² is ${((glazingArea / area) * 100).toFixed(1)}% of floor area (IRC R303 target >= 8%).`,
+          });
+        }
+      }
+    }
+
+    // 3. Opening bounds
+    let badOpenings = 0;
+    for (const op of level.openings) {
+      const w = wallMap.get(op.wallId);
+      if (!w || op.offsetM < -0.01 || op.offsetM + op.widthM > segLen(w.start, w.end) + 0.02) {
+        badOpenings += 1;
+      }
+    }
+    if (badOpenings > 0) {
+      findings.push({
+        severity: 'error',
+        title: `${tag}Out-of-bounds openings`,
+        detail: `${badOpenings} opening(s) exceed their host wall length or reference missing walls.`,
+      });
+    } else if (level.openings.length > 0) {
+      findings.push({
+        severity: 'pass',
+        title: `${tag}Opening clearances valid`,
+        detail: `All ${level.openings.length} opening(s) fit cleanly inside host walls.`,
+      });
+    }
+
+    // 4. IRC R311 stair checks
+    const stairs = Array.isArray(level.stairs) ? level.stairs : [];
+    totalStairs += stairs.length;
+    for (const st of stairs) {
+      const riserM = st.riseM / Math.max(1, st.riserCount);
+      const treadM = st.runLengthM / Math.max(1, st.riserCount - 1);
+      if (riserM > 0.197) {
+        findings.push({
+          severity: 'error',
+          title: `${tag}Stair riser too steep (${st.id})`,
+          detail: `Riser height ${(riserM * 1000).toFixed(0)} mm (${(riserM / 0.0254).toFixed(2)}") exceeds IRC R311 max 7.75" (197 mm).`,
+        });
+      }
+      if (st.widthM < 0.914) {
+        findings.push({
+          severity: 'error',
+          title: `${tag}Stair too narrow (${st.id})`,
+          detail: `Clear width ${(st.widthM * 1000).toFixed(0)} mm (${(st.widthM / 0.0254).toFixed(1)}") is below IRC R311 min 36" (914 mm).`,
+        });
+      }
+      if (st.shape === 'straight' && treadM < 0.254) {
+        findings.push({
+          severity: 'warning',
+          title: `${tag}Shallow stair tread (${st.id})`,
+          detail: `Tread depth ${(treadM * 1000).toFixed(0)} mm (${(treadM / 0.0254).toFixed(2)}") is below IRC R311 min 10" (254 mm).`,
         });
       }
     }
   }
 
-  // 3. Opening bounds
-  let badOpenings = 0;
-  for (const op of plan.openings) {
-    const w = wallMap.get(op.wallId);
-    if (!w || op.offsetM < -0.01 || op.offsetM + op.widthM > segLen(w.start, w.end) + 0.02) {
-      badOpenings += 1;
-    }
-  }
-  if (badOpenings > 0) {
+  if (isMulti && totalStairs === 0) {
     findings.push({
-      severity: 'error',
-      title: 'Out-of-bounds openings',
-      detail: `${badOpenings} opening(s) exceed their host wall length or reference missing walls.`,
-    });
-  } else {
-    findings.push({
-      severity: 'pass',
-      title: 'Opening clearances valid',
-      detail: `All ${plan.openings.length} opening(s) fit cleanly inside host walls.`,
+      severity: 'warning',
+      title: 'No vertical circulation stair connecting levels',
+      detail: `Plan defines ${levels.length} levels but contains no stair runs.`,
     });
   }
 
@@ -1088,9 +1344,9 @@ export function buildCompactRoomBoxSystemPrompt(units = 'ft') {
 
 export function printAuditSummary(plan, report, findings) {
   console.log(`\nPlinth Plan Validation — ${plan.meta.name}`);
-  console.log(`Dialect: ${report.dialect} | Units: ${plan.meta.units}`);
+  console.log(`Dialect: ${report.dialect} | Schema: v${plan.schemaVersion ?? 1} | Units: ${plan.meta.units}`);
   console.log(
-    `Entities: ${report.stats.rooms} rooms, ${report.stats.walls} walls, ${report.stats.openings} openings, ${report.stats.furniture} furniture`,
+    `Entities: ${report.stats.levels ?? 1} level(s), ${report.stats.rooms} rooms, ${report.stats.walls} walls, ${report.stats.openings} openings, ${report.stats.furniture} furniture, ${report.stats.stairs ?? 0} stairs`,
   );
   if (report.fixesApplied.length > 0) {
     console.log('\nFixes Applied:');

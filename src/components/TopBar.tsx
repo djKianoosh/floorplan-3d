@@ -11,6 +11,7 @@ import {
   FilePlus2,
   Image as ImageIcon,
   LayoutGrid,
+  Mountain,
   PanelLeft,
   PanelRight,
   Redo2,
@@ -19,7 +20,7 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react';
-import type { ViewMode } from '../schema/plan';
+import { getActiveLevel, getLevelShortLabel, getPlanLevels, type ViewMode } from '../schema/plan';
 import { usePlinthStore } from '../state/store';
 import { STARTER_PLANS } from '../templates/presets';
 import { downloadBlob, exportPlanToPng, exportPlanToSvg } from '../engine/exportSvg';
@@ -46,6 +47,7 @@ const VIEW_MODES: ReadonlyArray<{
 export const TopBar: React.FC = () => {
   const plans = usePlinthStore((s) => s.plans);
   const plan = usePlinthStore((s) => s.plan);
+  const activeLevelId = usePlinthStore((s) => s.activeLevelId);
   const pastLen = usePlinthStore((s) => s.past.length);
   const futureLen = usePlinthStore((s) => s.future.length);
   const viewMode = usePlinthStore((s) => s.viewMode);
@@ -69,6 +71,9 @@ export const TopBar: React.FC = () => {
   const [planMenuOpen, setPlanMenuOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportingPng, setExportingPng] = useState(false);
+
+  const levels = getPlanLevels(plan);
+  const activeLevel = getActiveLevel(plan, activeLevelId);
 
   const planMenuRef = useRef<HTMLDivElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
@@ -178,6 +183,9 @@ export const TopBar: React.FC = () => {
             title={plan.meta.name}
           >
             <span className="plan-switcher-name">{plan.meta.name}</span>
+            {levels.length > 1 && (
+              <span className="plan-level-pill mono">{getLevelShortLabel(activeLevel)}</span>
+            )}
             <ChevronDown size={14} strokeWidth={1.65} style={{ flexShrink: 0, opacity: 0.78 }} />
           </button>
 
@@ -341,6 +349,20 @@ export const TopBar: React.FC = () => {
           title="Toggle Imperial / Metric units"
         >
           {units === 'imperial' ? 'ft / in' : 'm / mm'}
+        </button>
+
+        <button
+          type="button"
+          className="shell-btn"
+          onClick={() =>
+            plan.site
+              ? setUI({ rightPanelTab: 'site', rightPanelOpen: true })
+              : setUI({ topoDialogOpen: true })
+          }
+          title={plan.site ? 'Open Site & Topography panel' : 'Import .dwg / .dxf site topography'}
+        >
+          <Mountain size={14} strokeWidth={1.65} />
+          <span className="shell-btn-label">Site</span>
         </button>
 
         <button

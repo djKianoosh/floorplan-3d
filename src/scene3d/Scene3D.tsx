@@ -2,16 +2,28 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Box } from 'lucide-react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import type { PlinthPlan } from '../schema/plan';
+import {
+  getPlanLevels,
+  type BuildingPlacement,
+  type LevelSliceMode3D,
+  type PlinthPlan,
+} from '../schema/plan';
 import { usePlinthStore } from '../state/store';
 import { Scene3DControls } from './controls3d';
 import { FurnitureManager } from './furniture3d';
+import {
+  buildFoundationSkirt,
+  buildTerrain3D,
+  computeTerrainSignature,
+  planToSite,
+} from './terrain3d';
 import { disposeTextures } from './textures3d';
 import {
   buildArchitecture,
   computeArchitectureSignature,
   disposeObject3D,
-  getFflAtPoint,
+  getLevelFflAtPoint,
+  getVisibleLevels,
   type BuiltArchitecture,
 } from './wallBuilder';
 
@@ -28,12 +40,14 @@ interface DownCandidate {
   x: number;
   y: number;
   hitFurnitureId: string | null;
+  hitStairId: string | null;
   hitOpeningId: string | null;
+  hitLevelId: string | null;
 }
 
-function findUserDataValue(
+function findUserDataString(
   obj: THREE.Object3D | null,
-  key: 'furnitureId' | 'openingId',
+  key: 'furnitureId' | 'stairId' | 'openingId' | 'levelId',
 ): string | null {
   let cur: THREE.Object3D | null = obj;
   while (cur) {
@@ -91,26 +105,91 @@ const SITE_STOPS = [
   { hour: 21.0, color: new THREE.Color('#1e2633') },
 ];
 
-function computeRoomFillPositions(plan: PlinthPlan): Array<{ x: number; y: number; z: number }> {
+function computeRoomFillPositions(
+  plan: PlinthPlan,
+  activeLevelId: string,
+  levelSlice: LevelSliceMode3D,
+): Array<{ x: number; y: number; z: number }> {
   const pts: Array<{ x: number; y: number; z: number }> = [];
-  const ceilingY = Math.max(1.8, plan.meta.ceilingHeightM - 0.35);
+  const visible = getVisibleLevels(plan, activeLevelId, levelSlice);
+  const placement = plan.site?.placement;
+  const padElev = placement?.padElevationM ?? 0;
 
-  for (const room of plan.rooms) {
-    if (room.zone === 'exterior' || room.polygon.length < 3) continue;
-    let sx = 0;
-    let sz = 0;
-    for (const p of room.polygon) {
-      sx += p[0];
-      sz += p[1];
+  for (const lvl of visible) {
+    const storyH = lvl.storyHeightM || plan.meta.ceilingHeightM + 0.24;
+    const ceilingOffset = Math.max(1.8, storyH - (lvl.slabThicknessM ?? 0.24) - 0.35);
+
+    for (const room of lvl.rooms) {
+      if (room.zone === 'exterior' || room.polygon.length < 3) continue;
+      let sx = 0;
+      let sz = 0;
+      for (const p of room.polygon) {
+        sx += p[0];
+        sz += p[1];
+      }
+      const lx = sx / room.polygon.length;
+      const lz = sz / room.polygon.length;
+      const [wx, wz] = planToSite(lx, lz, placement);
+      pts.push({
+        x: wx,
+        y: padElev + lvl.elevationM + room.fflOffsetM + ceilingOffset,
+        z: wz,
+      });
+      if (pts.length >= 8) return pts;
     }
-    pts.push({
-      x: sx / room.polygon.length,
-      y: room.fflOffsetM + ceilingY,
-      z: sz / room.polygon.length,
-    });
-    if (pts.length >= 6) break;
   }
   return pts;
+}
+
+function applyBuildingPlacement(
+  buildingGroup: THREE.Group,
+  placement?: BuildingPlacement,
+): void {
+  if (placement) {
+    buildingGroup.position.set(
+      placement.offsetX,
+      placement.padElevationM,
+      placement.offsetY,
+    );
+    buildingGroup.rotation.y = -THREE.MathUtils.degToRad(placement.rotationDeg);
+  } else {
+    buildingGroup.position.set(0, 0, 0);
+    buildingGroup.rotation.y = 0;
+  }
+  buildingGroup.updateMatrixWorld(true);
+}
+
+function computeSkirtSignature(
+  plan: PlinthPlan,
+  showTerrain: boolean,
+): string {
+  const site = plan.site;
+  if (!site || !showTerrain) return 'off';
+  const levels = getPlanLevels(plan);
+  const lowest = levels[0];
+  if (!lowest) return 'empty';
+  const p = site.placement;
+  const wallsSig = lowest.walls
+    .map(
+      (w) =>
+        `${w.id}:${w.start[0].toFixed(2)},${w.start[1].toFixed(2)}-${w.end[0].toFixed(2)},${w.end[1].toFixed(2)}:${w.exterior ? 1 : 0}:${w.baseElevationM ?? ''}`,
+    )
+    .join('|');
+  const roomsSig = lowest.rooms
+    .map(
+      (r) =>
+        `${r.id}:${r.fflOffsetM.toFixed(2)}:${r.polygon.map((pt) => `${pt[0].toFixed(2)},${pt[1].toFixed(2)}`).join(';')}`,
+    )
+    .join('|');
+  return [
+    site.id,
+    lowest.id,
+    lowest.elevationM.toFixed(3),
+    lowest.slabThicknessM.toFixed(3),
+    `${p.offsetX.toFixed(3)},${p.offsetY.toFixed(3)},${p.rotationDeg.toFixed(2)},${p.padElevationM.toFixed(3)}`,
+    wallsSig,
+    roomsSig,
+  ].join('||');
 }
 
 export const Scene3D: React.FC = () => {
@@ -126,6 +205,7 @@ export const Scene3D: React.FC = () => {
   };
 
   const plan = usePlinthStore((s) => s.plan);
+  const activeLevelId = usePlinthStore((s) => s.activeLevelId);
   const selection = usePlinthStore((s) => s.selection);
   const showFurniture = usePlinthStore((s) => s.layers.furniture);
   const camera3d = usePlinthStore((s) => s.camera3d);
@@ -136,9 +216,14 @@ export const Scene3D: React.FC = () => {
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
     controls: Scene3DControls;
+    buildingGroup: THREE.Group;
     furnitureManager: FurnitureManager;
     architecture: BuiltArchitecture | null;
     archSig: string;
+    terrainGroup: THREE.Group | null;
+    terrainSig: string;
+    skirtGroup: THREE.Group | null;
+    skirtSig: string;
     sunLight: THREE.DirectionalLight;
     fillLight: THREE.DirectionalLight;
     hemiLight: THREE.HemisphereLight;
@@ -148,7 +233,14 @@ export const Scene3D: React.FC = () => {
     lastPlanId: string;
     lastPresetNonce: number;
     lastScreenshotNonce: number;
-    syncLighting: (hour: number, nightLights: boolean, currentPlan: PlinthPlan) => void;
+    syncLighting: (
+      hour: number,
+      nightLights: boolean,
+      currentPlan: PlinthPlan,
+      currentActiveLevelId: string,
+      levelSlice: LevelSliceMode3D,
+      showTerrain: boolean,
+    ) => void;
   } | null>(null);
 
   // Initialize Three.js engine once
@@ -192,7 +284,7 @@ export const Scene3D: React.FC = () => {
     const scene = new THREE.Scene();
     const skyColor = new THREE.Color('#eaeef2');
     scene.background = skyColor;
-    scene.fog = new THREE.FogExp2(skyColor.getHex(), 0.0085);
+    scene.fog = new THREE.FogExp2(skyColor.getHex(), 0.0072);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
@@ -201,7 +293,7 @@ export const Scene3D: React.FC = () => {
     scene.environment = pmremEnv.texture;
     scene.environmentIntensity = 0.52;
 
-    const camera = new THREE.PerspectiveCamera(50, width / height, 0.08, 180);
+    const camera = new THREE.PerspectiveCamera(50, width / height, 0.08, 260);
 
     const hemiLight = new THREE.HemisphereLight('#eef4ff', '#d4cdc0', 0.65);
     scene.add(hemiLight);
@@ -222,26 +314,69 @@ export const Scene3D: React.FC = () => {
     interiorLightsGroup.name = 'plinth-interior-lights';
     scene.add(interiorLightsGroup);
 
+    // Building container transforms architecture + furniture together at 60fps when site.placement changes
+    const buildingGroup = new THREE.Group();
+    buildingGroup.name = 'plinth-building';
+    scene.add(buildingGroup);
+
     const furnitureManager = new FurnitureManager();
-    scene.add(furnitureManager.root);
+    buildingGroup.add(furnitureManager.root);
 
     const initialState = usePlinthStore.getState();
+    applyBuildingPlacement(buildingGroup, initialState.plan.site?.placement);
+
     const initialArchSig = computeArchitectureSignature(
       initialState.plan,
       initialState.camera3d.wallMode,
       initialState.selection,
+      initialState.activeLevelId,
+      initialState.camera3d.levelSlice,
     );
     const initialArch = buildArchitecture(
       initialState.plan,
       initialState.camera3d.wallMode,
       initialState.selection,
+      undefined,
+      initialState.activeLevelId,
+      initialState.camera3d.levelSlice,
     );
-    scene.add(initialArch.group);
+    buildingGroup.add(initialArch.group);
+
+    const initialIsDusk =
+      initialState.camera3d.timeOfDay >= 18.5 || initialState.camera3d.timeOfDay <= 6.5;
+    const initialTerrainVisible = Boolean(
+      initialState.plan.site && initialState.camera3d.showTerrain,
+    );
+    initialArch.siteMesh.visible = !initialTerrainVisible;
+    initialArch.plinthMesh.visible = !initialTerrainVisible;
+
+    const initialTerrainSig = computeTerrainSignature(
+      initialState.plan.site,
+      initialIsDusk,
+      initialState.camera3d.showTerrain,
+    );
+    let initialTerrainGroup: THREE.Group | null = null;
+    if (initialState.plan.site && initialState.camera3d.showTerrain) {
+      initialTerrainGroup = buildTerrain3D(initialState.plan.site, initialIsDusk);
+      scene.add(initialTerrainGroup);
+    }
+
+    const initialSkirtSig = computeSkirtSignature(
+      initialState.plan,
+      initialState.camera3d.showTerrain,
+    );
+    let initialSkirtGroup: THREE.Group | null = null;
+    if (initialState.plan.site && initialState.camera3d.showTerrain) {
+      initialSkirtGroup = buildFoundationSkirt(initialState.plan, initialState.plan.site);
+      scene.add(initialSkirtGroup);
+    }
 
     furnitureManager.sync(
       initialState.plan,
       initialState.selection,
       initialState.layers.furniture,
+      initialState.activeLevelId,
+      initialState.camera3d.levelSlice,
     );
 
     const controls = new Scene3DControls(
@@ -253,6 +388,8 @@ export const Scene3D: React.FC = () => {
         onToggleDoor: (openingId) => usePlinthStore.getState().toggleOpeningOpen(openingId),
         onExitWalk: () => usePlinthStore.getState().setCamera3d({ mode: 'orbit' }),
       },
+      initialState.activeLevelId,
+      initialState.camera3d.levelSlice,
     );
     controls.setMode(initialState.camera3d.mode);
 
@@ -261,33 +398,45 @@ export const Scene3D: React.FC = () => {
     const tmpSite = new THREE.Color();
     let lastInteriorSig = '';
 
-    const syncLighting = (hour: number, nightLights: boolean, currentPlan: PlinthPlan) => {
+    const syncLighting = (
+      hour: number,
+      nightLights: boolean,
+      currentPlan: PlinthPlan,
+      currentActiveLevelId: string,
+      levelSlice: LevelSliceMode3D,
+      showTerrain: boolean,
+    ) => {
       const h = Math.max(6, Math.min(21, hour));
       const arch = engineRef.current?.architecture;
       const bounds = arch?.bounds ?? initialArch.bounds;
+      const placement = currentPlan.site?.placement;
+      const padElev = placement?.padElevationM ?? 0;
+      const [worldCx, worldCz] = planToSite(bounds.centerX, bounds.centerZ, placement);
 
-      // Solar position across sky (6:00 East -> 13:30 High South -> 21:00 West)
       const dayT = (h - 6) / 15;
       const azimuth = THREE.MathUtils.lerp(-Math.PI * 0.44, Math.PI * 0.44, dayT);
       const elevCurve = Math.sin(Math.max(0.05, Math.min(0.95, dayT)) * Math.PI);
       const elevation = THREE.MathUtils.lerp(0.18, 1.08, elevCurve);
-      const sunDist = Math.max(18, bounds.radius * 2.6);
+      const sunDist = Math.max(22, bounds.radius * 2.8);
 
-      const sx = bounds.centerX + Math.sin(azimuth) * Math.cos(elevation) * sunDist;
-      const sy = Math.max(3.5, Math.sin(elevation) * sunDist);
-      const sz = bounds.centerZ + Math.cos(azimuth) * Math.cos(elevation) * sunDist;
+      const sx = worldCx + Math.sin(azimuth) * Math.cos(elevation) * sunDist;
+      const sy = padElev + Math.max(5.0, Math.sin(elevation) * sunDist);
+      const sz = worldCz + Math.cos(azimuth) * Math.cos(elevation) * sunDist;
 
       sunLight.position.set(sx, sy, sz);
-      sunLight.target.position.set(bounds.centerX, 0, bounds.centerZ);
+      sunLight.target.position.set(worldCx, padElev, worldCz);
       sunLight.target.updateMatrixWorld();
 
-      const shadowHalf = Math.max(8, bounds.radius * 1.45);
+      const hasTerrain = Boolean(currentPlan.site && showTerrain);
+      const shadowHalf = hasTerrain
+        ? Math.max(18, bounds.radius * 2.1)
+        : Math.max(8, bounds.radius * 1.45);
       sunLight.shadow.camera.left = -shadowHalf;
       sunLight.shadow.camera.right = shadowHalf;
       sunLight.shadow.camera.top = shadowHalf;
       sunLight.shadow.camera.bottom = -shadowHalf;
       sunLight.shadow.camera.near = 1;
-      sunLight.shadow.camera.far = sunDist * 2.5;
+      sunLight.shadow.camera.far = sunDist * 3.0;
       sunLight.shadow.camera.updateProjectionMatrix();
 
       lerpColorStops(SKY_STOPS, h, tmpSky);
@@ -295,7 +444,8 @@ export const Scene3D: React.FC = () => {
       lerpColorStops(SITE_STOPS, h, tmpSite);
 
       const duskFactor = h >= 18.5 ? Math.min(1, (h - 18.5) / 2.0) : 0;
-      const sunIntensity = THREE.MathUtils.lerp(2.05, 0.35, duskFactor) * (0.55 + 0.45 * elevCurve);
+      const sunIntensity =
+        THREE.MathUtils.lerp(2.05, 0.35, duskFactor) * (0.55 + 0.45 * elevCurve);
       sunLight.color.copy(tmpSun);
       sunLight.intensity = sunIntensity;
 
@@ -308,7 +458,9 @@ export const Scene3D: React.FC = () => {
       }
       if (scene.fog instanceof THREE.FogExp2) {
         scene.fog.color.copy(tmpSky);
-        scene.fog.density = THREE.MathUtils.lerp(0.0075, 0.015, duskFactor);
+        scene.fog.density = hasTerrain
+          ? THREE.MathUtils.lerp(0.0042, 0.0095, duskFactor)
+          : THREE.MathUtils.lerp(0.0075, 0.015, duskFactor);
       }
 
       if (arch) {
@@ -318,7 +470,9 @@ export const Scene3D: React.FC = () => {
       const interiorActive = nightLights || h >= 18.5 || h <= 6.5;
       furnitureManager.setNightLighting(interiorActive);
 
-      const spots = interiorActive ? computeRoomFillPositions(currentPlan) : [];
+      const spots = interiorActive
+        ? computeRoomFillPositions(currentPlan, currentActiveLevelId, levelSlice)
+        : [];
       const interiorSig = `${interiorActive ? 1 : 0}|${spots.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)},${p.z.toFixed(2)}`).join(';')}`;
       if (interiorSig !== lastInteriorSig) {
         lastInteriorSig = interiorSig;
@@ -340,9 +494,14 @@ export const Scene3D: React.FC = () => {
       scene,
       camera,
       controls,
+      buildingGroup,
       furnitureManager,
       architecture: initialArch,
       archSig: initialArchSig,
+      terrainGroup: initialTerrainGroup,
+      terrainSig: initialTerrainSig,
+      skirtGroup: initialSkirtGroup,
+      skirtSig: initialSkirtSig,
       sunLight,
       fillLight,
       hemiLight,
@@ -359,9 +518,12 @@ export const Scene3D: React.FC = () => {
       initialState.camera3d.timeOfDay,
       initialState.camera3d.nightLights,
       initialState.plan,
+      initialState.activeLevelId,
+      initialState.camera3d.levelSlice,
+      initialState.camera3d.showTerrain,
     );
 
-    // Raycast interaction in orbit mode (select furniture, drag selected furniture, toggle doors)
+    // Raycast interaction in orbit mode (multi-level furniture select/drag, stair select, door toggle)
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
     const hitVec = new THREE.Vector3();
@@ -377,18 +539,39 @@ export const Scene3D: React.FC = () => {
     const raycastScene = (clientX: number, clientY: number) => {
       toNdc(clientX, clientY);
       raycaster.setFromCamera(pointerNdc, camera);
-      const targets: THREE.Object3D[] = [furnitureManager.root];
-      const archGroup = engineRef.current?.architecture?.group;
-      if (archGroup) targets.push(archGroup);
+      const targets: THREE.Object3D[] = [buildingGroup];
       const hits = raycaster.intersectObjects(targets, true);
 
       for (const hit of hits) {
-        const furnId = findUserDataValue(hit.object, 'furnitureId');
-        if (furnId) return { furnitureId: furnId, openingId: null, point: hit.point };
-        const opId = findUserDataValue(hit.object, 'openingId');
-        if (opId) return { furnitureId: null, openingId: opId, point: hit.point };
+        const furnId = findUserDataString(hit.object, 'furnitureId');
+        if (furnId) {
+          return {
+            furnitureId: furnId,
+            stairId: null,
+            openingId: null,
+            levelId: findUserDataString(hit.object, 'levelId'),
+          };
+        }
+        const stairId = findUserDataString(hit.object, 'stairId');
+        if (stairId) {
+          return {
+            furnitureId: null,
+            stairId,
+            openingId: null,
+            levelId: findUserDataString(hit.object, 'levelId'),
+          };
+        }
+        const opId = findUserDataString(hit.object, 'openingId');
+        if (opId) {
+          return {
+            furnitureId: null,
+            stairId: null,
+            openingId: opId,
+            levelId: findUserDataString(hit.object, 'levelId'),
+          };
+        }
       }
-      return { furnitureId: null, openingId: null, point: null };
+      return { furnitureId: null, stairId: null, openingId: null, levelId: null };
     };
 
     const onPointerDown = (e: PointerEvent) => {
@@ -402,20 +585,31 @@ export const Scene3D: React.FC = () => {
         state.selection.id === hit.furnitureId;
 
       if (isSelectedFurn && hit.furnitureId) {
-        const item = state.plan.furniture.find((f) => f.id === hit.furnitureId);
-        if (item) {
-          const ffl = getFflAtPoint(state.plan, item.x, item.y);
-          const dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -ffl);
+        const levels = getPlanLevels(state.plan);
+        const ownerLevel = levels.find((l) =>
+          l.furniture.some((f) => f.id === hit.furnitureId),
+        );
+        const item = ownerLevel?.furniture.find((f) => f.id === hit.furnitureId);
+
+        if (item && ownerLevel) {
+          const localFfl =
+            ownerLevel.elevationM + getLevelFflAtPoint(ownerLevel, item.x, item.y);
+          const padElev = state.plan.site?.placement.padElevationM ?? 0;
+          const worldPlaneY = localFfl + padElev;
+          const dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -worldPlaneY);
+
           toNdc(e.clientX, e.clientY);
           raycaster.setFromCamera(pointerNdc, camera);
           if (raycaster.ray.intersectPlane(dragPlane, hitVec)) {
+            buildingGroup.updateMatrixWorld(true);
+            const localHit = buildingGroup.worldToLocal(hitVec.clone());
             controls.setOrbitEnabled(false);
             state.snapshotHistory();
             dragState = {
               furnitureId: item.id,
               plane: dragPlane,
-              offsetX: item.x - hitVec.x,
-              offsetZ: item.y - hitVec.z,
+              offsetX: item.x - localHit.x,
+              offsetZ: item.y - localHit.z,
               moved: false,
             };
             updateCursor('grabbing');
@@ -430,7 +624,9 @@ export const Scene3D: React.FC = () => {
         x: e.clientX,
         y: e.clientY,
         hitFurnitureId: hit.furnitureId,
+        hitStairId: hit.stairId,
         hitOpeningId: hit.openingId,
+        hitLevelId: hit.levelId,
       };
     };
 
@@ -445,8 +641,10 @@ export const Scene3D: React.FC = () => {
         toNdc(e.clientX, e.clientY);
         raycaster.setFromCamera(pointerNdc, camera);
         if (raycaster.ray.intersectPlane(dragState.plane, hitVec)) {
-          const nx = Number((hitVec.x + dragState.offsetX).toFixed(3));
-          const nz = Number((hitVec.z + dragState.offsetZ).toFixed(3));
+          buildingGroup.updateMatrixWorld(true);
+          const localHit = buildingGroup.worldToLocal(hitVec.clone());
+          const nx = Number((localHit.x + dragState.offsetX).toFixed(3));
+          const nz = Number((localHit.z + dragState.offsetZ).toFixed(3));
           dragState.moved = true;
           state.updateFurniture(dragState.furnitureId, { x: nx, y: nz }, false);
         }
@@ -461,7 +659,7 @@ export const Scene3D: React.FC = () => {
           state.selection.id === hit.furnitureId
         ) {
           updateCursor('grab');
-        } else if (hit.furnitureId || hit.openingId) {
+        } else if (hit.furnitureId || hit.stairId || hit.openingId) {
           updateCursor('pointer');
         } else {
           updateCursor('default');
@@ -489,16 +687,27 @@ export const Scene3D: React.FC = () => {
 
       if (downCandidate && downCandidate.pointerId === e.pointerId) {
         const dist = Math.hypot(e.clientX - downCandidate.x, e.clientY - downCandidate.y);
-        const { hitFurnitureId, hitOpeningId } = downCandidate;
+        const { hitFurnitureId, hitStairId, hitOpeningId, hitLevelId } = downCandidate;
         downCandidate = null;
 
         if (dist < 5) {
           const state = usePlinthStore.getState();
           if (hitFurnitureId) {
-            state.setSelection({ kind: 'furniture', id: hitFurnitureId });
+            if (hitLevelId && hitLevelId !== state.activeLevelId) {
+              state.setActiveLevel(hitLevelId);
+            }
+            usePlinthStore.getState().setSelection({ kind: 'furniture', id: hitFurnitureId });
+          } else if (hitStairId) {
+            if (hitLevelId && hitLevelId !== state.activeLevelId) {
+              state.setActiveLevel(hitLevelId);
+            }
+            usePlinthStore.getState().setSelection({ kind: 'stair', id: hitStairId });
           } else if (hitOpeningId) {
             state.toggleOpeningOpen(hitOpeningId);
-          } else if (state.selection?.kind === 'furniture') {
+          } else if (
+            state.selection?.kind === 'furniture' ||
+            state.selection?.kind === 'stair'
+          ) {
             state.setSelection(null);
           }
         }
@@ -530,7 +739,6 @@ export const Scene3D: React.FC = () => {
       const dt = (now - prevTime) / 1000;
       prevTime = now;
 
-      // Smoothly animate opening hinges / sliding panels
       const arch = engineRef.current?.architecture;
       if (arch) {
         const lerpAlpha = Math.min(1, dt * 10);
@@ -569,10 +777,20 @@ export const Scene3D: React.FC = () => {
       sunLight.dispose();
       fillLight.dispose();
       hemiLight.dispose();
+
       if (engineRef.current?.architecture) {
-        scene.remove(engineRef.current.architecture.group);
+        buildingGroup.remove(engineRef.current.architecture.group);
         disposeObject3D(engineRef.current.architecture.group);
       }
+      if (engineRef.current?.terrainGroup) {
+        scene.remove(engineRef.current.terrainGroup);
+        disposeObject3D(engineRef.current.terrainGroup);
+      }
+      if (engineRef.current?.skirtGroup) {
+        scene.remove(engineRef.current.skirtGroup);
+        disposeObject3D(engineRef.current.skirtGroup);
+      }
+
       disposeTextures();
       pmremEnv.dispose();
       roomEnv.dispose();
@@ -584,37 +802,119 @@ export const Scene3D: React.FC = () => {
     };
   }, []);
 
-  // Sync plan geometry, furniture diffs, door openRatio targets, lighting, and camera state
+  // Sync building placement, architecture, terrain, foundation skirt, furniture, lighting & camera
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
 
-    const nextSig = computeArchitectureSignature(plan, camera3d.wallMode, selection);
-    if (nextSig !== engine.archSig) {
+    // 1. Update building pad transform directly with zero mesh rebuilds
+    applyBuildingPlacement(engine.buildingGroup, plan.site?.placement);
+
+    // 2. Architecture rebuild if structure / wallMode / activeLevel / levelSlice / selection changed
+    const nextArchSig = computeArchitectureSignature(
+      plan,
+      camera3d.wallMode,
+      selection,
+      activeLevelId,
+      camera3d.levelSlice,
+    );
+    if (nextArchSig !== engine.archSig) {
       if (engine.architecture) {
-        engine.scene.remove(engine.architecture.group);
+        engine.buildingGroup.remove(engine.architecture.group);
         disposeObject3D(engine.architecture.group);
       }
-      const nextArch = buildArchitecture(plan, camera3d.wallMode, selection);
-      engine.scene.add(nextArch.group);
+      const nextArch = buildArchitecture(
+        plan,
+        camera3d.wallMode,
+        selection,
+        undefined,
+        activeLevelId,
+        camera3d.levelSlice,
+      );
+      engine.buildingGroup.add(nextArch.group);
       engine.architecture = nextArch;
-      engine.archSig = nextSig;
+      engine.archSig = nextArchSig;
     } else if (engine.architecture) {
-      // Fast path: only update door openRatio targets without rebuilding any geometry
-      for (const op of plan.openings) {
-        const handle = engine.architecture.openingHandles.get(op.id);
-        if (handle) {
-          handle.targetRatio = op.openRatio;
+      const visible = getVisibleLevels(plan, activeLevelId, camera3d.levelSlice);
+      for (const lvl of visible) {
+        for (const op of lvl.openings) {
+          const handle = engine.architecture.openingHandles.get(op.id);
+          if (handle) {
+            handle.targetRatio = op.openRatio;
+          }
         }
       }
     }
 
+    // 3. Terrain mesh & contours (signature excludes site.placement!)
+    const isDusk = camera3d.timeOfDay >= 18.5 || camera3d.timeOfDay <= 6.5;
+    const terrainVisible = Boolean(plan.site && camera3d.showTerrain);
+
     if (engine.architecture) {
-      engine.controls.updatePlanData(plan, engine.architecture.bounds);
+      engine.architecture.siteMesh.visible = !terrainVisible;
+      engine.architecture.plinthMesh.visible = !terrainVisible;
     }
 
-    engine.furnitureManager.sync(plan, selection, showFurniture);
-    engine.syncLighting(camera3d.timeOfDay, camera3d.nightLights, plan);
+    const nextTerrainSig = computeTerrainSignature(
+      plan.site,
+      isDusk,
+      camera3d.showTerrain,
+    );
+    if (nextTerrainSig !== engine.terrainSig) {
+      if (engine.terrainGroup) {
+        engine.scene.remove(engine.terrainGroup);
+        disposeObject3D(engine.terrainGroup);
+        engine.terrainGroup = null;
+      }
+      if (plan.site && camera3d.showTerrain) {
+        const nextTerrain = buildTerrain3D(plan.site, isDusk);
+        engine.scene.add(nextTerrain);
+        engine.terrainGroup = nextTerrain;
+      }
+      engine.terrainSig = nextTerrainSig;
+    }
+
+    // 4. Foundation stem-wall skirt beneath hillside buildings
+    const nextSkirtSig = computeSkirtSignature(plan, camera3d.showTerrain);
+    if (nextSkirtSig !== engine.skirtSig) {
+      if (engine.skirtGroup) {
+        engine.scene.remove(engine.skirtGroup);
+        disposeObject3D(engine.skirtGroup);
+        engine.skirtGroup = null;
+      }
+      if (plan.site && camera3d.showTerrain) {
+        const nextSkirt = buildFoundationSkirt(plan, plan.site);
+        engine.scene.add(nextSkirt);
+        engine.skirtGroup = nextSkirt;
+      }
+      engine.skirtSig = nextSkirtSig;
+    }
+
+    // 5. Controls, furniture diffing, lighting & camera presets
+    if (engine.architecture) {
+      engine.controls.updatePlanData(
+        plan,
+        engine.architecture.bounds,
+        activeLevelId,
+        camera3d.levelSlice,
+      );
+    }
+
+    engine.furnitureManager.sync(
+      plan,
+      selection,
+      showFurniture,
+      activeLevelId,
+      camera3d.levelSlice,
+    );
+    engine.syncLighting(
+      camera3d.timeOfDay,
+      camera3d.nightLights,
+      plan,
+      activeLevelId,
+      camera3d.levelSlice,
+      camera3d.showTerrain,
+    );
 
     if (plan.meta.id !== engine.lastPlanId) {
       engine.lastPlanId = plan.meta.id;
@@ -626,12 +926,12 @@ export const Scene3D: React.FC = () => {
     if (camera3d.presetNonce !== engine.lastPresetNonce) {
       engine.lastPresetNonce = camera3d.presetNonce;
       if (camera3d.focusRoomId) {
-        engine.controls.flyToRoom(camera3d.focusRoomId);
+        engine.controls.flyToRoom(camera3d.focusRoomId, activeLevelId);
       } else if (camera3d.presetView) {
         engine.controls.animatePreset(camera3d.presetView);
       }
     }
-  }, [plan, selection, showFurniture, camera3d]);
+  }, [plan, activeLevelId, selection, showFurniture, camera3d]);
 
   // Screenshot capture on nonce increment
   useEffect(() => {

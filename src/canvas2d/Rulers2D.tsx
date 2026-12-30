@@ -1,12 +1,14 @@
 import React, { useMemo } from 'react';
 import {
   ZONE_CSS_VAR,
+  type BuildingPlacement,
   type Point2D,
   type Room,
   type UnitSystem,
   type WallSegment,
 } from '../schema/plan';
 import { polygonBounds } from '../engine/geometry';
+import { transformPlanToSite } from '../engine/sitePlacement';
 import { formatShortLength, FT_TO_M } from '../engine/units';
 
 export const RULER_SIZE = 26;
@@ -21,10 +23,18 @@ export interface Rulers2DProps {
   cursorWorldM: Point2D | null;
   rooms: Room[];
   walls: WallSegment[];
+  placement?: BuildingPlacement;
 }
 
-const METRIC_STEPS = [0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50];
-const IMPERIAL_STEPS_FT = [0.5, 1, 2, 4, 8, 16, 32, 64];
+const IDENTITY_PLACEMENT: BuildingPlacement = {
+  offsetX: 0,
+  offsetY: 0,
+  rotationDeg: 0,
+  padElevationM: 0,
+};
+
+const METRIC_STEPS = [0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50, 100];
+const IMPERIAL_STEPS_FT = [0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256];
 
 function chooseMajorStepM(pxPerM: number, units: UnitSystem): { stepM: number; minorDivs: number } {
   const targetPx = 88;
@@ -35,7 +45,7 @@ function chooseMajorStepM(pxPerM: number, units: UnitSystem): { stepM: number; m
         return { stepM: m, minorDivs: ft >= 2 ? 4 : 2 };
       }
     }
-    return { stepM: 64 * FT_TO_M, minorDivs: 4 };
+    return { stepM: 256 * FT_TO_M, minorDivs: 4 };
   }
 
   for (const m of METRIC_STEPS) {
@@ -43,19 +53,27 @@ function chooseMajorStepM(pxPerM: number, units: UnitSystem): { stepM: number; m
       return { stepM: m, minorDivs: m === 0.25 ? 5 : 4 };
     }
   }
-  return { stepM: 50, minorDivs: 5 };
+  return { stepM: 100, minorDivs: 5 };
 }
 
-function clusterWallPositions(walls: WallSegment[], axis: 'x' | 'y'): Array<{ pos: number; structural: boolean }> {
+function clusterWallPositions(
+  walls: WallSegment[],
+  axis: 'x' | 'y',
+  placement: BuildingPlacement,
+): Array<{ pos: number; structural: boolean }> {
   const map = new Map<number, boolean>();
+  const hasTransform =
+    placement.offsetX !== 0 || placement.offsetY !== 0 || placement.rotationDeg !== 0;
   for (const w of walls) {
-    const isVert = Math.abs(w.start[0] - w.end[0]) < 0.04;
-    const isHoriz = Math.abs(w.start[1] - w.end[1]) < 0.04;
+    const start = hasTransform ? transformPlanToSite(w.start, placement) : w.start;
+    const end = hasTransform ? transformPlanToSite(w.end, placement) : w.end;
+    const isVert = Math.abs(start[0] - end[0]) < 0.04;
+    const isHoriz = Math.abs(start[1] - end[1]) < 0.04;
     if (axis === 'x' && isVert) {
-      const key = Math.round(w.start[0] * 100) / 100;
+      const key = Math.round(start[0] * 100) / 100;
       map.set(key, (map.get(key) ?? false) || w.structural);
     } else if (axis === 'y' && isHoriz) {
-      const key = Math.round(w.start[1] * 100) / 100;
+      const key = Math.round(start[1] * 100) / 100;
       map.set(key, (map.get(key) ?? false) || w.structural);
     }
   }
@@ -63,7 +81,18 @@ function clusterWallPositions(walls: WallSegment[], axis: 'x' | 'y'): Array<{ po
 }
 
 export const Rulers2D: React.FC<Rulers2DProps> = React.memo(
-  ({ width, height, panX, panY, pxPerM, units, cursorWorldM, rooms, walls }) => {
+  ({
+    width,
+    height,
+    panX,
+    panY,
+    pxPerM,
+    units,
+    cursorWorldM,
+    rooms,
+    walls,
+    placement = IDENTITY_PLACEMENT,
+  }) => {
     const topW = Math.max(0, width - RULER_SIZE);
     const leftH = Math.max(0, height - RULER_SIZE);
 
@@ -116,26 +145,35 @@ export const Rulers2D: React.FC<Rulers2DProps> = React.memo(
       return items;
     }, [leftH, panY, pxPerM, height, stepM, minorDivs, units]);
 
-    const wallPinsX = useMemo(() => clusterWallPositions(walls, 'x'), [walls]);
-    const wallPinsY = useMemo(() => clusterWallPositions(walls, 'y'), [walls]);
-
-    const roomSpans = useMemo(
-      () =>
-        rooms.map((room, idx) => {
-          const b = polygonBounds(room.polygon);
-          return {
-            id: room.id,
-            index: idx + 1,
-            zone: room.zone,
-            color: ZONE_CSS_VAR[room.zone],
-            x1: panX + b.minX * pxPerM - RULER_SIZE,
-            x2: panX + b.maxX * pxPerM - RULER_SIZE,
-            y1: panY + b.minY * pxPerM - RULER_SIZE,
-            y2: panY + b.maxY * pxPerM - RULER_SIZE,
-          };
-        }),
-      [rooms, panX, panY, pxPerM],
+    const wallPinsX = useMemo(
+      () => clusterWallPositions(walls, 'x', placement),
+      [walls, placement],
     );
+    const wallPinsY = useMemo(
+      () => clusterWallPositions(walls, 'y', placement),
+      [walls, placement],
+    );
+
+    const roomSpans = useMemo(() => {
+      const hasTransform =
+        placement.offsetX !== 0 || placement.offsetY !== 0 || placement.rotationDeg !== 0;
+      return rooms.map((room, idx) => {
+        const poly = hasTransform
+          ? room.polygon.map((pt) => transformPlanToSite(pt, placement))
+          : room.polygon;
+        const b = polygonBounds(poly);
+        return {
+          id: room.id,
+          index: idx + 1,
+          zone: room.zone,
+          color: ZONE_CSS_VAR[room.zone],
+          x1: panX + b.minX * pxPerM - RULER_SIZE,
+          x2: panX + b.maxX * pxPerM - RULER_SIZE,
+          y1: panY + b.minY * pxPerM - RULER_SIZE,
+          y2: panY + b.maxY * pxPerM - RULER_SIZE,
+        };
+      });
+    }, [rooms, panX, panY, pxPerM, placement]);
 
     const cursorTopX = cursorWorldM ? panX + cursorWorldM[0] * pxPerM - RULER_SIZE : null;
     const cursorLeftY = cursorWorldM ? panY + cursorWorldM[1] * pxPerM - RULER_SIZE : null;

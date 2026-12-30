@@ -4,6 +4,7 @@ import {
   Copy,
   FlipHorizontal2,
   Info,
+  Mountain,
   RotateCcw,
   Trash2,
   X,
@@ -17,15 +18,19 @@ import {
   OPENING_KINDS,
   OPENING_SWINGS,
   ROOM_ZONES,
+  STAIR_SHAPES,
   ZONE_CSS_VAR,
   ZONE_LABELS,
   type FloorMaterialSpec,
+  type FloorVoid,
   type FurnitureItem,
   type Opening,
   type OpeningKind,
   type OpeningSwing,
   type RightPanelTab,
   type Room,
+  type StairRun,
+  type StairShape,
   type UnitSystem,
   type WallSegment,
 } from '../schema/plan';
@@ -40,6 +45,7 @@ import {
 import { AuditTab } from './AuditTab';
 import { SceneTab } from './SceneTab';
 import { ScheduleTab } from './ScheduleTab';
+import { SiteTab } from './SiteTab';
 
 interface DimInputProps {
   valueM: number;
@@ -180,8 +186,15 @@ function flipSwingValue(swing: OpeningSwing): OpeningSwing {
   }
 }
 
+const STAIR_SHAPE_LABELS: Record<StairShape, string> = {
+  straight: 'Straight Run',
+  'l-turn': 'L-Turn Landing',
+  'u-turn': 'U-Turn Return',
+};
+
 const TABS: ReadonlyArray<{ id: RightPanelTab; label: string }> = [
-  { id: 'properties', label: 'Properties' },
+  { id: 'site', label: 'Site' },
+  { id: 'properties', label: 'Props' },
   { id: 'schedule', label: 'Takeoff' },
   { id: 'audit', label: 'Audit' },
   { id: 'scene', label: '3D' },
@@ -203,6 +216,10 @@ export const InspectorPanel: React.FC = () => {
   const updateFurniture = usePlinthStore((s) => s.updateFurniture);
   const duplicateFurniture = usePlinthStore((s) => s.duplicateFurniture);
   const deleteFurniture = usePlinthStore((s) => s.deleteFurniture);
+  const updateStair = usePlinthStore((s) => s.updateStair);
+  const deleteStair = usePlinthStore((s) => s.deleteStair);
+  const updateVoid = usePlinthStore((s) => s.updateVoid);
+  const deleteVoid = usePlinthStore((s) => s.deleteVoid);
   const deleteMeasurement = usePlinthStore((s) => s.deleteMeasurement);
   const snapshotHistory = usePlinthStore((s) => s.snapshotHistory);
   const flyToRoom = usePlinthStore((s) => s.flyToRoom);
@@ -233,6 +250,14 @@ export const InspectorPanel: React.FC = () => {
   const selectedFurniture: FurnitureItem | undefined =
     selection?.kind === 'furniture'
       ? plan.furniture.find((f) => f.id === selection.id)
+      : undefined;
+  const selectedStair: StairRun | undefined =
+    selection?.kind === 'stair'
+      ? (plan.stairs ?? []).find((st) => st.id === selection.id)
+      : undefined;
+  const selectedVoid: FloorVoid | undefined =
+    selection?.kind === 'void'
+      ? (plan.voids ?? []).find((v) => v.id === selection.id)
       : undefined;
   const selectedMeasurement =
     selection?.kind === 'measurement'
@@ -330,6 +355,23 @@ export const InspectorPanel: React.FC = () => {
               );
             })}
           </div>
+
+          <label className="field">
+            <span className="field-label">Base Elevation (Optional)</span>
+            <DimInput
+              valueM={wall.baseElevationM ?? 0}
+              units={units}
+              compact
+              minM={-10}
+              maxM={20}
+              ariaLabel="Wall base elevation"
+              onCommitM={(val) =>
+                updateWall(wall.id, {
+                  baseElevationM: Math.abs(val) < 1e-4 ? undefined : val,
+                })
+              }
+            />
+          </label>
         </section>
 
         <section className="prop-section">
@@ -854,6 +896,249 @@ export const InspectorPanel: React.FC = () => {
     );
   };
 
+  const renderStairProps = (stair: StairRun) => {
+    const riserCount = Math.max(2, stair.riserCount);
+    const treadCount = Math.max(1, riserCount - 1);
+    const riserHeightM = stair.riseM / riserCount;
+    const treadDepthM = stair.runLengthM / treadCount;
+    const riserIn = riserHeightM / 0.0254;
+    const treadIn = treadDepthM / 0.0254;
+    const ircOk = riserIn <= 7.75 && treadIn >= 10.0;
+
+    return (
+      <>
+        <section className="prop-section">
+          <div className="prop-heading">
+            <span>Stair Run</span>
+            <span className={`badge-inline ${ircOk ? 'is-pass' : 'is-warn'}`}>
+              {ircOk ? 'IRC OK' : 'Check Rise/Run'}
+            </span>
+          </div>
+
+          <label className="field">
+            <span className="field-label">Geometry</span>
+            <select
+              className="field-select"
+              value={stair.shape}
+              aria-label="Stair shape"
+              onChange={(e) =>
+                updateStair(stair.id, { shape: e.target.value as StairShape })
+              }
+            >
+              {STAIR_SHAPES.map((sh) => (
+                <option key={sh} value={sh}>
+                  {STAIR_SHAPE_LABELS[sh]}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="prop-grid-2">
+            <label className="field">
+              <span className="field-label">Width</span>
+              <DimInput
+                valueM={stair.widthM}
+                units={units}
+                compact
+                minM={0.7}
+                maxM={4}
+                ariaLabel="Stair width"
+                onCommitM={(v) => updateStair(stair.id, { widthM: v })}
+              />
+            </label>
+            <label className="field">
+              <span className="field-label">Total Run</span>
+              <DimInput
+                valueM={stair.runLengthM}
+                units={units}
+                compact
+                minM={1.0}
+                maxM={12}
+                ariaLabel="Stair run length"
+                onCommitM={(v) => updateStair(stair.id, { runLengthM: v })}
+              />
+            </label>
+            <label className="field">
+              <span className="field-label">Total Rise</span>
+              <DimInput
+                valueM={stair.riseM}
+                units={units}
+                compact
+                minM={0.3}
+                maxM={6}
+                ariaLabel="Stair total rise"
+                onCommitM={(v) => updateStair(stair.id, { riseM: v })}
+              />
+            </label>
+            <label className="field">
+              <span className="field-label">Risers</span>
+              <input
+                type="number"
+                className="field-input is-mono"
+                min={2}
+                max={36}
+                step={1}
+                value={stair.riserCount}
+                aria-label="Stair riser count"
+                onChange={(e) => {
+                  const n = Math.round(Number(e.target.value));
+                  if (Number.isFinite(n)) {
+                    updateStair(stair.id, { riserCount: Math.max(2, Math.min(36, n)) });
+                  }
+                }}
+              />
+            </label>
+          </div>
+
+          <div className="prop-grid-2">
+            <div className="stat-tile">
+              <div className="stat-tile-label">Riser Ht (max 7.75")</div>
+              <div className="stat-tile-value" style={{ fontSize: 'var(--text-sm)' }}>
+                {units === 'imperial'
+                  ? `${riserIn.toFixed(2)}"`
+                  : `${Math.round(riserHeightM * 1000)} mm`}
+              </div>
+            </div>
+            <div className="stat-tile">
+              <div className="stat-tile-label">Tread Depth (min 10")</div>
+              <div className="stat-tile-value" style={{ fontSize: 'var(--text-sm)' }}>
+                {units === 'imperial'
+                  ? `${treadIn.toFixed(2)}"`
+                  : `${Math.round(treadDepthM * 1000)} mm`}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="prop-section">
+          <div className="prop-heading">
+            <span>Rotation</span>
+            <span className="mono" style={{ fontSize: 'var(--text-xs)', color: 'var(--accent)' }}>
+              {Math.round(stair.rotationDeg)}°
+            </span>
+          </div>
+          <input
+            type="range"
+            className="range-input"
+            min={-180}
+            max={180}
+            step={15}
+            value={stair.rotationDeg}
+            aria-label="Stair rotation degrees"
+            onPointerDown={snapshotHistory}
+            onChange={(e) =>
+              updateStair(stair.id, { rotationDeg: Number(e.target.value) }, false)
+            }
+          />
+          <div className="prop-grid-3">
+            <button
+              type="button"
+              className="preset-btn"
+              onClick={() =>
+                updateStair(stair.id, {
+                  rotationDeg: ((stair.rotationDeg - 90 + 540) % 360) - 180,
+                })
+              }
+            >
+              -90°
+            </button>
+            <button
+              type="button"
+              className="preset-btn"
+              onClick={() => updateStair(stair.id, { rotationDeg: 0 })}
+            >
+              0°
+            </button>
+            <button
+              type="button"
+              className="preset-btn"
+              onClick={() =>
+                updateStair(stair.id, {
+                  rotationDeg: ((stair.rotationDeg + 90 + 540) % 360) - 180,
+                })
+              }
+            >
+              +90°
+            </button>
+          </div>
+        </section>
+
+        <div className="danger-zone">
+          <button
+            type="button"
+            className="ui-btn ui-btn-danger ui-btn-block"
+            onClick={() => deleteStair(stair.id)}
+          >
+            <Trash2 size={14} strokeWidth={1.65} />
+            Delete Stair
+          </button>
+        </div>
+      </>
+    );
+  };
+
+  const renderVoidProps = (fv: FloorVoid) => {
+    const area = polygonArea(fv.polygon);
+    return (
+      <>
+        <section className="prop-section">
+          <div className="prop-heading">
+            <span>Slab Void / Opening</span>
+            <span className="mono" style={{ fontSize: 'var(--text-xs)', color: 'var(--accent)' }}>
+              {formatArea(area, units)}
+            </span>
+          </div>
+          <label className="field">
+            <span className="field-label">Name</span>
+            <input
+              type="text"
+              className="field-input"
+              value={fv.name ?? ''}
+              placeholder="Stairwell / Double-Height Void"
+              aria-label="Slab void name"
+              onChange={(e) =>
+                updateVoid(fv.id, { name: e.target.value || undefined })
+              }
+            />
+          </label>
+          <div className="illustrative-note">
+            Cuts an opening through the active level floor slab so stairs or double-height spaces read accurately in 3D.
+          </div>
+        </section>
+
+        <div className="danger-zone">
+          <button
+            type="button"
+            className="ui-btn ui-btn-danger ui-btn-block"
+            onClick={() => deleteVoid(fv.id)}
+          >
+            <Trash2 size={14} strokeWidth={1.65} />
+            Delete Void
+          </button>
+        </div>
+      </>
+    );
+  };
+
+  const renderSitePadProps = () => (
+    <section className="prop-section">
+      <div className="prop-heading">
+        <span>Building Pad Placement</span>
+      </div>
+      <div className="illustrative-note">
+        Drag the building footprint on the 2D canvas to reposition it relative to parcel setbacks, or open the Site tab for exact offsets, rotation, and cut/fill balancing.
+      </div>
+      <button
+        type="button"
+        className="ui-btn ui-btn-primary ui-btn-block"
+        onClick={() => setUI({ rightPanelTab: 'site' })}
+      >
+        <Mountain size={14} strokeWidth={1.65} />
+        Open Site Controls
+      </button>
+    </section>
+  );
+
   const renderPlanSettings = () => {
     const src = plan.meta.source;
     const isAgentSource = src?.kind === 'agent-import' || src?.kind === 'agent-cli';
@@ -1019,6 +1304,8 @@ export const InspectorPanel: React.FC = () => {
       </div>
 
       <div className="panel-scroll">
+        {activeTab === 'site' && <SiteTab />}
+
         {activeTab === 'properties' && (
           <>
             {selectedWall
@@ -1029,39 +1316,45 @@ export const InspectorPanel: React.FC = () => {
                   ? renderRoomProps(selectedRoom)
                   : selectedFurniture
                     ? renderFurnitureProps(selectedFurniture)
-                    : selectedMeasurement
-                      ? (
-                          <>
-                            <section className="prop-section">
-                              <div className="prop-heading">
-                                <span>Measurement</span>
-                              </div>
-                              <div className="field">
-                                <span className="field-label">Pinned Distance</span>
-                                <div className="field-readout">
-                                  {formatLength(
-                                    segmentLength(
-                                      selectedMeasurement.start,
-                                      selectedMeasurement.end,
-                                    ),
-                                    units,
-                                  )}
-                                </div>
-                              </div>
-                            </section>
-                            <div className="danger-zone">
-                              <button
-                                type="button"
-                                className="ui-btn ui-btn-danger ui-btn-block"
-                                onClick={() => deleteMeasurement(selectedMeasurement.id)}
-                              >
-                                <Trash2 size={14} strokeWidth={1.65} />
-                                Delete Measurement
-                              </button>
-                            </div>
-                          </>
-                        )
-                      : renderPlanSettings()}
+                    : selectedStair
+                      ? renderStairProps(selectedStair)
+                      : selectedVoid
+                        ? renderVoidProps(selectedVoid)
+                        : selection?.kind === 'site-pad'
+                          ? renderSitePadProps()
+                          : selectedMeasurement
+                            ? (
+                                <>
+                                  <section className="prop-section">
+                                    <div className="prop-heading">
+                                      <span>Measurement</span>
+                                    </div>
+                                    <div className="field">
+                                      <span className="field-label">Pinned Distance</span>
+                                      <div className="field-readout">
+                                        {formatLength(
+                                          segmentLength(
+                                            selectedMeasurement.start,
+                                            selectedMeasurement.end,
+                                          ),
+                                          units,
+                                        )}
+                                      </div>
+                                    </div>
+                                  </section>
+                                  <div className="danger-zone">
+                                    <button
+                                      type="button"
+                                      className="ui-btn ui-btn-danger ui-btn-block"
+                                      onClick={() => deleteMeasurement(selectedMeasurement.id)}
+                                    >
+                                      <Trash2 size={14} strokeWidth={1.65} />
+                                      Delete Measurement
+                                    </button>
+                                  </div>
+                                </>
+                              )
+                            : renderPlanSettings()}
           </>
         )}
 

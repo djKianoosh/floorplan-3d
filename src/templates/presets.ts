@@ -1,4 +1,11 @@
-import { createEntityId, type PlinthPlan, type UnitSystem } from '../schema/plan';
+import {
+  createEntityId,
+  syncActiveLevelFields,
+  type FloorLevel,
+  type PlinthPlan,
+  type UnitSystem,
+} from '../schema/plan';
+import { generatePlaygroundSite } from '../engine/terrain';
 
 const NOW = '2026-12-22T15:30:00.000Z';
 
@@ -137,6 +144,8 @@ const courtyardStudioLoft: PlinthPlan = {
     { id: 'cs_f_tplanter2', catalogId: 'planter-large', x: 8.95, y: 8.75, rotationDeg: 0, widthM: 0.62, depthM: 0.62, heightM: 1.1, color: '#456850' },
     { id: 'cs_f_tbench', catalogId: 'entry-bench', x: 4.9, y: 9.15, rotationDeg: 180, widthM: 1.4, depthM: 0.48, heightM: 0.46, color: '#8f7150' },
   ],
+  stairs: [],
+  voids: [],
   measurements: [],
 };
 
@@ -241,6 +250,8 @@ const twoBedModernApartment: PlinthPlan = {
     { id: 'ap_f_sh2', catalogId: 'shower-stall', x: 11.3, y: 5.32, rotationDeg: 0, widthM: 0.98, depthM: 0.98, heightM: 2.05, color: '#b4c2c8' },
     { id: 'ap_f_wd', catalogId: 'washer-dryer', x: 9.15, y: 5.12, rotationDeg: 0, widthM: 0.7, depthM: 0.7, heightM: 1.78, color: '#cfd3d6' },
   ],
+  stairs: [],
+  voids: [],
   measurements: [],
 };
 
@@ -364,13 +375,265 @@ const resilientCoastalVilla: PlinthPlan = {
     { id: 'cv_f_tpl1', catalogId: 'planter-large', x: 1.2, y: 11.8, rotationDeg: 0, widthM: 0.68, depthM: 0.68, heightM: 1.25, color: '#476a52' },
     { id: 'cv_f_tpl2', catalogId: 'planter-large', x: 13.5, y: 11.8, rotationDeg: 0, widthM: 0.68, depthM: 0.68, heightM: 1.25, color: '#476a52' },
   ],
+  stairs: [],
+  voids: [],
   measurements: [],
 };
+
+const HX0 = 0;
+const HX1 = r3(11 * M); // 4.47m
+const HX2 = r3(22 * M); // 8.941m
+const HX3 = r3(33 * M); // 13.411m
+const HY0 = 0;
+const HY1 = r3(10 * M); // 4.064m
+const HY2 = r3(21 * M); // 8.534m
+const HYT = r3(27 * M); // 10.973m
+
+const hillsideSite = (() => {
+  const site = generatePlaygroundSite('coastal-bluff', {
+    name: 'Coastal Bluff Overlook',
+    widthM: 36,
+    depthM: 30,
+    slopePct: 22,
+    slopeBearingDeg: 180,
+    roughness: 0.35,
+  });
+  // Center the 13.41m x 10.97m hillside villa cleanly inside buildable setbacks with balanced cut/fill
+  site.placement = {
+    offsetX: -6.705,
+    offsetY: -5.9,
+    rotationDeg: 0,
+    padElevationM: 7.22,
+  };
+  return site;
+})();
+
+const hillsideLowerLevel: FloorLevel = {
+  id: 'hw_lvl_lower',
+  name: 'Lower Walk-Out',
+  index: -1,
+  elevationM: -2.95,
+  storyHeightM: 2.95,
+  slabThicknessM: 0.24,
+  walls: [
+    // Exterior shell (retaining uphill north + walk-out south)
+    { id: 'hwl_wn1', start: [HX0, HY0], end: [HX1, HY0], thicknessM: 0.24, structural: true, exterior: true },
+    { id: 'hwl_wn2', start: [HX1, HY0], end: [HX2, HY0], thicknessM: 0.24, structural: true, exterior: true },
+    { id: 'hwl_wn3', start: [HX2, HY0], end: [HX3, HY0], thicknessM: 0.24, structural: true, exterior: true },
+    { id: 'hwl_we1', start: [HX3, HY0], end: [HX3, HY1], thicknessM: 0.2, structural: true, exterior: true },
+    { id: 'hwl_we2', start: [HX3, HY1], end: [HX3, HY2], thicknessM: 0.2, structural: true, exterior: true },
+    { id: 'hwl_ws1', start: [HX0, HY2], end: [HX1, HY2], thicknessM: 0.2, structural: true, exterior: true },
+    { id: 'hwl_ws2', start: [HX1, HY2], end: [HX3, HY2], thicknessM: 0.2, structural: true, exterior: true },
+    { id: 'hwl_ww1', start: [HX0, HY0], end: [HX0, HY1], thicknessM: 0.2, structural: true, exterior: true },
+    { id: 'hwl_ww2', start: [HX0, HY1], end: [HX0, HY2], thicknessM: 0.2, structural: true, exterior: true },
+    // Interior partitions
+    { id: 'hwl_iv1', start: [HX1, HY0], end: [HX1, HY1], thicknessM: 0.16, structural: true, exterior: false },
+    { id: 'hwl_iv2', start: [HX1, HY1], end: [HX1, HY2], thicknessM: 0.14, structural: true, exterior: false },
+    { id: 'hwl_iv3', start: [HX2, HY0], end: [HX2, HY1], thicknessM: 0.14, structural: true, exterior: false },
+    { id: 'hwl_ih1', start: [HX0, HY1], end: [HX1, HY1], thicknessM: 0.14, structural: true, exterior: false },
+    { id: 'hwl_ih2', start: [HX1, HY1], end: [HX2, HY1], thicknessM: 0.12, structural: false, exterior: false },
+    { id: 'hwl_ih3', start: [HX2, HY1], end: [HX3, HY1], thicknessM: 0.12, structural: false, exterior: false },
+  ],
+  openings: [
+    // Downhill walk-out lounge sliding doors
+    { id: 'hwl_o_sl1', wallId: 'hwl_ws2', kind: 'sliding-door', offsetM: 2.2, widthM: 3.6, heightM: 2.25, sillHeightM: 0, swing: 'none', openRatio: 0.35 },
+    // Guest suite walk-out window & west daylight window
+    { id: 'hwl_o_gws', wallId: 'hwl_ws1', kind: 'window', offsetM: 1.2, widthM: 2.0, heightM: 1.45, sillHeightM: 0.75, swing: 'none', openRatio: 0 },
+    { id: 'hwl_o_gww', wallId: 'hwl_ww2', kind: 'window', offsetM: 1.4, widthM: 1.4, heightM: 1.4, sillHeightM: 0.85, swing: 'none', openRatio: 0 },
+    // Lounge east view window
+    { id: 'hwl_o_lwe', wallId: 'hwl_we2', kind: 'window', offsetM: 1.1, widthM: 2.0, heightM: 1.5, sillHeightM: 0.7, swing: 'none', openRatio: 0 },
+    // Interior circulation & room doors
+    { id: 'hwl_o_arch', wallId: 'hwl_ih2', kind: 'archway', offsetM: 0.9, widthM: 2.8, heightM: 2.4, sillHeightM: 0, swing: 'none', openRatio: 1 },
+    { id: 'hwl_o_d_res', wallId: 'hwl_iv1', kind: 'door', offsetM: 2.9, widthM: 0.9, heightM: 2.1, sillHeightM: 0, swing: 'left-in', openRatio: 0 },
+    { id: 'hwl_o_d_bath', wallId: 'hwl_ih3', kind: 'door', offsetM: 1.6, widthM: 0.85, heightM: 2.1, sillHeightM: 0, swing: 'left-in', openRatio: 0 },
+    { id: 'hwl_o_d_guest', wallId: 'hwl_iv2', kind: 'door', offsetM: 0.45, widthM: 0.9, heightM: 2.15, sillHeightM: 0, swing: 'right-in', openRatio: 0 },
+  ],
+  rooms: [
+    { id: 'hw_l_resil', name: 'Resilience Core', zone: 'service', polygon: [[HX0, HY0], [HX1, HY0], [HX1, HY1], [HX0, HY1]], floorMaterial: 'concrete', fflOffsetM: -0.05 },
+    { id: 'hw_l_stair', name: 'Stair & Utility Hall', zone: 'circulation', polygon: [[HX1, HY0], [HX2, HY0], [HX2, HY1], [HX1, HY1]], floorMaterial: 'slate', fflOffsetM: 0 },
+    { id: 'hw_l_bath', name: 'Lower Bath', zone: 'service', polygon: [[HX2, HY0], [HX3, HY0], [HX3, HY1], [HX2, HY1]], floorMaterial: 'limestone', fflOffsetM: 0 },
+    { id: 'hw_l_guest', name: 'Guest Suite', zone: 'private', polygon: [[HX0, HY1], [HX1, HY1], [HX1, HY2], [HX0, HY2]], floorMaterial: 'oak', fflOffsetM: 0 },
+    { id: 'hw_l_lounge', name: 'Lower Lounge', zone: 'public', polygon: [[HX1, HY1], [HX3, HY1], [HX3, HY2], [HX1, HY2]], floorMaterial: 'terrazzo', fflOffsetM: 0 },
+    { id: 'hw_l_terrace', name: 'Walk-Out Terrace', zone: 'exterior', polygon: [[HX0, HY2], [HX3, HY2], [HX3, HYT], [HX0, HYT]], floorMaterial: 'decking', fflOffsetM: -0.05 },
+  ],
+  furniture: [
+    // Resilience Core
+    { id: 'hwl_f_batt', catalogId: 'battery-wall', x: 1.1, y: 0.35, rotationDeg: 0, widthM: 1.1, depthM: 0.24, heightM: 1.62, color: '#44505e' },
+    { id: 'hwl_f_inv', catalogId: 'inverter-rack', x: 2.6, y: 0.45, rotationDeg: 0, widthM: 0.85, depthM: 0.45, heightM: 1.75, color: '#55606e' },
+    { id: 'hwl_f_cis', catalogId: 'cistern-tank', x: 3.5, y: 3.3, rotationDeg: 0, widthM: 1.25, depthM: 0.85, heightM: 1.35, color: '#6f8794' },
+    { id: 'hwl_f_wh', catalogId: 'water-heater', x: 0.65, y: 3.5, rotationDeg: 0, widthM: 0.62, depthM: 0.62, heightM: 1.68, color: '#c3c8cb' },
+    { id: 'hwl_f_wd', catalogId: 'washer-dryer', x: 1.85, y: 3.5, rotationDeg: 180, widthM: 0.7, depthM: 0.72, heightM: 1.78, color: '#cfd2d4' },
+    // Stair Hall
+    { id: 'hwl_f_bench', catalogId: 'entry-bench', x: 6.7, y: 3.65, rotationDeg: 180, widthM: 1.1, depthM: 0.4, heightM: 0.46, color: '#8d7355' },
+    // Lower Bath
+    { id: 'hwl_f_bv', catalogId: 'bath-vanity', x: 10.2, y: 0.55, rotationDeg: 0, widthM: 0.95, depthM: 0.52, heightM: 0.86, color: '#848f96' },
+    { id: 'hwl_f_wc', catalogId: 'toilet', x: 11.4, y: 0.62, rotationDeg: 0, widthM: 0.42, depthM: 0.68, heightM: 0.78, color: '#e6e4de' },
+    { id: 'hwl_f_sh', catalogId: 'shower-stall', x: 12.45, y: 3.45, rotationDeg: 0, widthM: 0.95, depthM: 0.95, heightM: 2.05, color: '#b3c1c7' },
+    // Guest Suite
+    { id: 'hwl_f_bed', catalogId: 'bed-queen', x: 1.35, y: 6.2, rotationDeg: 90, widthM: 1.53, depthM: 2.03, heightM: 1.12, color: '#7e867c' },
+    { id: 'hwl_f_ns1', catalogId: 'nightstand', x: 0.52, y: 4.95, rotationDeg: 90, widthM: 0.5, depthM: 0.42, heightM: 0.58, color: '#6b6054' },
+    { id: 'hwl_f_ns2', catalogId: 'nightstand', x: 0.52, y: 7.45, rotationDeg: 90, widthM: 0.5, depthM: 0.42, heightM: 0.58, color: '#6b6054' },
+    { id: 'hwl_f_ward', catalogId: 'wardrobe', x: 3.65, y: 5.4, rotationDeg: -90, widthM: 1.6, depthM: 0.62, heightM: 2.15, color: '#5c5952' },
+    // Lower Lounge
+    { id: 'hwl_f_rug', catalogId: 'rug-rect', x: 7.6, y: 6.2, rotationDeg: 0, widthM: 2.9, depthM: 2.1, heightM: 0.02, color: '#c9c1b0' },
+    { id: 'hwl_f_sec', catalogId: 'sofa-sectional', x: 6.6, y: 6.1, rotationDeg: 90, widthM: 2.65, depthM: 1.65, heightM: 0.85, color: '#5f6f80' },
+    { id: 'hwl_f_ct', catalogId: 'coffee-table', x: 8.25, y: 6.1, rotationDeg: 90, widthM: 1.2, depthM: 0.6, heightM: 0.42, color: '#6e5c4a' },
+    { id: 'hwl_f_arm', catalogId: 'armchair', x: 9.8, y: 5.2, rotationDeg: 0, widthM: 0.82, depthM: 0.84, heightM: 0.86, color: '#9b7b56' },
+    { id: 'hwl_f_mc', catalogId: 'media-console', x: 12.6, y: 6.1, rotationDeg: -90, widthM: 1.7, depthM: 0.44, heightM: 0.56, color: '#48505a' },
+    // Walk-Out Terrace
+    { id: 'hwl_f_dt', catalogId: 'dining-table-4', x: 6.8, y: 9.5, rotationDeg: 0, widthM: 1.3, depthM: 0.82, heightM: 0.75, color: '#9c7d56' },
+    { id: 'hwl_f_pl1', catalogId: 'planter-large', x: 1.0, y: 9.6, rotationDeg: 0, widthM: 0.56, depthM: 0.56, heightM: 1.25, color: '#4c6d56' },
+    { id: 'hwl_f_pl2', catalogId: 'planter-large', x: 12.2, y: 9.6, rotationDeg: 0, widthM: 0.56, depthM: 0.56, heightM: 1.25, color: '#4c6d56' },
+  ],
+  stairs: [
+    {
+      id: 'hw_stair_main',
+      x: 4.85,
+      y: 0.65,
+      widthM: 1.0,
+      runLengthM: 3.6,
+      riseM: 2.95,
+      rotationDeg: 0,
+      shape: 'l-turn',
+      riserCount: 16,
+      connectsToLevelId: 'hw_lvl_main',
+    },
+  ],
+  voids: [],
+};
+
+const hillsideMainLevel: FloorLevel = {
+  id: 'hw_lvl_main',
+  name: 'Main Level',
+  index: 0,
+  elevationM: 0,
+  storyHeightM: 2.95,
+  slabThicknessM: 0.24,
+  walls: [
+    // Exterior shell
+    { id: 'hwm_wn1', start: [HX0, HY0], end: [HX1, HY0], thicknessM: 0.2, structural: true, exterior: true },
+    { id: 'hwm_wn2', start: [HX1, HY0], end: [HX2, HY0], thicknessM: 0.2, structural: true, exterior: true },
+    { id: 'hwm_wn3', start: [HX2, HY0], end: [HX3, HY0], thicknessM: 0.2, structural: true, exterior: true },
+    { id: 'hwm_we1', start: [HX3, HY0], end: [HX3, HY1], thicknessM: 0.2, structural: true, exterior: true },
+    { id: 'hwm_we2', start: [HX3, HY1], end: [HX3, HY2], thicknessM: 0.2, structural: true, exterior: true },
+    { id: 'hwm_ws1', start: [HX0, HY2], end: [HX2, HY2], thicknessM: 0.2, structural: true, exterior: true },
+    { id: 'hwm_ws2', start: [HX2, HY2], end: [HX3, HY2], thicknessM: 0.2, structural: true, exterior: true },
+    { id: 'hwm_ww1', start: [HX0, HY0], end: [HX0, HY1], thicknessM: 0.2, structural: true, exterior: true },
+    { id: 'hwm_ww2', start: [HX0, HY1], end: [HX0, HY2], thicknessM: 0.2, structural: true, exterior: true },
+    // Interior partitions
+    { id: 'hwm_iv1', start: [HX1, HY0], end: [HX1, HY1], thicknessM: 0.14, structural: true, exterior: false },
+    { id: 'hwm_iv2', start: [HX2, HY0], end: [HX2, HY1], thicknessM: 0.14, structural: true, exterior: false },
+    { id: 'hwm_iv3', start: [HX2, HY1], end: [HX2, HY2], thicknessM: 0.14, structural: true, exterior: false },
+    { id: 'hwm_ih1', start: [HX0, HY1], end: [HX1, HY1], thicknessM: 0.12, structural: false, exterior: false },
+    { id: 'hwm_ih2', start: [HX1, HY1], end: [HX2, HY1], thicknessM: 0.12, structural: false, exterior: false },
+    { id: 'hwm_ih3', start: [HX2, HY1], end: [HX3, HY1], thicknessM: 0.12, structural: false, exterior: false },
+  ],
+  openings: [
+    // Uphill north entry door & clerestory kitchen window
+    { id: 'hwm_o_entry', wallId: 'hwm_wn2', kind: 'door', offsetM: 0.6, widthM: 1.0, heightM: 2.2, sillHeightM: 0, swing: 'left-in', openRatio: 0.15 },
+    { id: 'hwm_o_kwin', wallId: 'hwm_wn1', kind: 'window', offsetM: 1.1, widthM: 2.2, heightM: 1.4, sillHeightM: 0.9, swing: 'none', openRatio: 0 },
+    // Primary bath high privacy window
+    { id: 'hwm_o_bwin', wallId: 'hwm_we1', kind: 'window', offsetM: 1.5, widthM: 1.0, heightM: 0.9, sillHeightM: 1.35, swing: 'none', openRatio: 0 },
+    // Great room downhill deck sliders & west daylight window
+    { id: 'hwm_o_sl1', wallId: 'hwm_ws1', kind: 'sliding-door', offsetM: 3.4, widthM: 3.8, heightM: 2.3, sillHeightM: 0, swing: 'none', openRatio: 0.3 },
+    { id: 'hwm_o_gww', wallId: 'hwm_ww2', kind: 'window', offsetM: 1.2, widthM: 1.8, heightM: 1.5, sillHeightM: 0.75, swing: 'none', openRatio: 0 },
+    // Primary suite south view slider & east window
+    { id: 'hwm_o_sl2', wallId: 'hwm_ws2', kind: 'sliding-door', offsetM: 0.9, widthM: 2.4, heightM: 2.2, sillHeightM: 0, swing: 'none', openRatio: 0.2 },
+    { id: 'hwm_o_pwe', wallId: 'hwm_we2', kind: 'window', offsetM: 1.35, widthM: 1.5, heightM: 1.45, sillHeightM: 0.85, swing: 'none', openRatio: 0 },
+    // Interior arches & doors
+    { id: 'hwm_o_arch_k', wallId: 'hwm_ih1', kind: 'archway', offsetM: 0.8, widthM: 2.8, heightM: 2.45, sillHeightM: 0, swing: 'none', openRatio: 1 },
+    { id: 'hwm_o_arch_f', wallId: 'hwm_ih2', kind: 'archway', offsetM: 0.9, widthM: 2.8, heightM: 2.45, sillHeightM: 0, swing: 'none', openRatio: 1 },
+    { id: 'hwm_o_d_mb', wallId: 'hwm_iv3', kind: 'door', offsetM: 0.45, widthM: 0.92, heightM: 2.15, sillHeightM: 0, swing: 'left-in', openRatio: 0 },
+    { id: 'hwm_o_d_bath', wallId: 'hwm_ih3', kind: 'door', offsetM: 0.55, widthM: 0.85, heightM: 2.1, sillHeightM: 0, swing: 'right-in', openRatio: 0 },
+  ],
+  rooms: [
+    { id: 'hw_m_kitchen', name: 'Kitchen & Pantry', zone: 'public', polygon: [[HX0, HY0], [HX1, HY0], [HX1, HY1], [HX0, HY1]], floorMaterial: 'terrazzo', fflOffsetM: 0 },
+    { id: 'hw_m_foyer', name: 'Entry & Stair Gallery', zone: 'circulation', polygon: [[HX1, HY0], [HX2, HY0], [HX2, HY1], [HX1, HY1]], floorMaterial: 'oak', fflOffsetM: 0 },
+    { id: 'hw_m_mbath', name: 'Primary Bath', zone: 'service', polygon: [[HX2, HY0], [HX3, HY0], [HX3, HY1], [HX2, HY1]], floorMaterial: 'limestone', fflOffsetM: 0 },
+    { id: 'hw_m_great', name: 'Great Room & Dining', zone: 'public', polygon: [[HX0, HY1], [HX2, HY1], [HX2, HY2], [HX0, HY2]], floorMaterial: 'oak', fflOffsetM: 0 },
+    { id: 'hw_m_master', name: 'Primary Suite', zone: 'private', polygon: [[HX2, HY1], [HX3, HY1], [HX3, HY2], [HX2, HY2]], floorMaterial: 'parquet', fflOffsetM: 0 },
+    { id: 'hw_m_deck', name: 'Cantilevered View Deck', zone: 'exterior', polygon: [[HX0, HY2], [HX3, HY2], [HX3, HYT], [HX0, HYT]], floorMaterial: 'decking', fflOffsetM: -0.05 },
+  ],
+  furniture: [
+    // Kitchen & Pantry
+    { id: 'hwm_f_fr', catalogId: 'fridge', x: 0.62, y: 0.72, rotationDeg: 90, widthM: 0.82, depthM: 0.74, heightM: 1.8, color: '#b5bbc0' },
+    { id: 'hwm_f_sk', catalogId: 'sink-unit', x: 0.58, y: 1.85, rotationDeg: 90, widthM: 0.82, depthM: 0.62, heightM: 0.91, color: '#9ea5a6' },
+    { id: 'hwm_f_st', catalogId: 'range-stove', x: 0.6, y: 2.95, rotationDeg: 90, widthM: 0.76, depthM: 0.66, heightM: 0.92, color: '#3f454c' },
+    { id: 'hwm_f_isl', catalogId: 'kitchen-island', x: 2.65, y: 2.15, rotationDeg: 0, widthM: 1.9, depthM: 0.92, heightM: 0.91, color: '#5f6f68' },
+    // Entry & Stair Gallery
+    { id: 'hwm_f_bench', catalogId: 'entry-bench', x: 6.7, y: 3.6, rotationDeg: 180, widthM: 1.1, depthM: 0.4, heightM: 0.46, color: '#8d7355' },
+    // Primary Bath
+    { id: 'hwm_f_bv', catalogId: 'bath-vanity', x: 10.2, y: 0.55, rotationDeg: 0, widthM: 0.95, depthM: 0.52, heightM: 0.86, color: '#848f96' },
+    { id: 'hwm_f_wc', catalogId: 'toilet', x: 11.4, y: 0.62, rotationDeg: 0, widthM: 0.42, depthM: 0.68, heightM: 0.78, color: '#e6e4de' },
+    { id: 'hwm_f_tub', catalogId: 'bathtub', x: 10.2, y: 3.55, rotationDeg: 0, widthM: 1.68, depthM: 0.76, heightM: 0.58, color: '#eae8e2' },
+    { id: 'hwm_f_sh', catalogId: 'shower-stall', x: 12.45, y: 3.45, rotationDeg: 0, widthM: 0.95, depthM: 0.95, heightM: 2.05, color: '#b3c1c7' },
+    // Great Room & Dining
+    { id: 'hwm_f_dt', catalogId: 'dining-table-6', x: 2.0, y: 6.2, rotationDeg: 0, widthM: 1.85, depthM: 0.92, heightM: 0.75, color: '#9c7d56' },
+    { id: 'hwm_f_rug', catalogId: 'rug-rect', x: 6.1, y: 6.2, rotationDeg: 0, widthM: 2.8, depthM: 2.0, heightM: 0.02, color: '#c9c1b0' },
+    { id: 'hwm_f_sofa', catalogId: 'sofa-3seat', x: 6.1, y: 5.15, rotationDeg: 0, widthM: 2.1, depthM: 0.9, heightM: 0.85, color: '#7b8288' },
+    { id: 'hwm_f_ct', catalogId: 'coffee-table', x: 6.1, y: 6.35, rotationDeg: 0, widthM: 1.2, depthM: 0.6, heightM: 0.42, color: '#6e5c4a' },
+    { id: 'hwm_f_arm', catalogId: 'armchair', x: 7.9, y: 6.25, rotationDeg: -90, widthM: 0.82, depthM: 0.84, heightM: 0.86, color: '#9b7b56' },
+    { id: 'hwm_f_lamp', catalogId: 'floor-lamp', x: 4.65, y: 5.05, rotationDeg: 0, widthM: 0.42, depthM: 0.42, heightM: 1.68, color: '#3b3f45' },
+    // Primary Suite
+    { id: 'hwm_f_king', catalogId: 'bed-king', x: 11.8, y: 6.2, rotationDeg: -90, widthM: 1.93, depthM: 2.03, heightM: 1.15, color: '#8d877b' },
+    { id: 'hwm_f_ns1', catalogId: 'nightstand', x: 12.6, y: 4.9, rotationDeg: -90, widthM: 0.5, depthM: 0.42, heightM: 0.58, color: '#6b6054' },
+    { id: 'hwm_f_ns2', catalogId: 'nightstand', x: 12.6, y: 7.5, rotationDeg: -90, widthM: 0.5, depthM: 0.42, heightM: 0.58, color: '#6b6054' },
+    { id: 'hwm_f_ward', catalogId: 'wardrobe', x: 9.55, y: 6.2, rotationDeg: 90, widthM: 1.6, depthM: 0.62, heightM: 2.15, color: '#5c5952' },
+    // Cantilevered View Deck
+    { id: 'hwm_f_ddt', catalogId: 'dining-table-4', x: 6.2, y: 9.5, rotationDeg: 0, widthM: 1.3, depthM: 0.82, heightM: 0.75, color: '#9c7d56' },
+    { id: 'hwm_f_pl1', catalogId: 'planter-large', x: 1.0, y: 9.6, rotationDeg: 0, widthM: 0.56, depthM: 0.56, heightM: 1.25, color: '#4c6d56' },
+    { id: 'hwm_f_pl2', catalogId: 'planter-large', x: 12.2, y: 9.6, rotationDeg: 0, widthM: 0.56, depthM: 0.56, heightM: 1.25, color: '#4c6d56' },
+  ],
+  stairs: [],
+  voids: [
+    {
+      id: 'hw_void_stair',
+      name: 'Stairwell Cutout',
+      polygon: [
+        [4.85, 0.65],
+        [8.45, 0.65],
+        [8.45, 2.65],
+        [4.85, 2.65],
+      ],
+    },
+  ],
+};
+
+const hillsideWalkoutVilla: PlinthPlan = syncActiveLevelFields(
+  {
+    schemaVersion: 2,
+    meta: {
+      id: 'tpl-hillside-walkout',
+      name: 'Hillside Walk-Out Villa',
+      description: 'Two-level coastal bluff villa with uphill street entry, cantilevered view deck, L-turn stair, and walk-out lower guest suite.',
+      units: 'imperial',
+      ceilingHeightM: 2.71,
+      gridModuleM: 0.4064,
+      source: {
+        kind: 'template',
+        notes: ['Two-level hillside walk-out on synthetic coastal bluff topography.'],
+      },
+      updatedAt: NOW,
+    },
+    walls: [],
+    openings: [],
+    rooms: [],
+    furniture: [],
+    stairs: [],
+    voids: [],
+    measurements: [],
+    levels: [hillsideLowerLevel, hillsideMainLevel],
+    activeLevelId: 'hw_lvl_main',
+    site: hillsideSite,
+  },
+  'hw_lvl_main',
+);
 
 export const STARTER_PLANS: readonly PlinthPlan[] = [
   courtyardStudioLoft,
   twoBedModernApartment,
   resilientCoastalVilla,
+  hillsideWalkoutVilla,
 ] as const;
 
 export function createBlankPlan(
@@ -393,6 +656,8 @@ export function createBlankPlan(
     openings: [],
     rooms: [],
     furniture: [],
+    stairs: [],
+    voids: [],
     measurements: [],
   };
 }

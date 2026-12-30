@@ -1,15 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://plinth.local/schema/plinth-plan-v1.schema.json",
-  "title": "Plinth Floorplan Schema v1",
-  "description": "Canonical JSON schema for Plinth 2D-to-3D floorplan studio blueprints (all coordinates and dimensions in meters).",
+  "title": "Plinth Floorplan Schema v1 / v2",
+  "description": "Canonical JSON schema for Plinth 2D-to-3D floorplan studio blueprints (all coordinates and dimensions in meters). Supports single-level v1 plans as well as optional multi-level (levels, stairs, voids, baseElevationM) and site topography (site) v2 extensions.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "meta", "walls", "openings", "rooms", "furniture"],
   "properties": {
     "schemaVersion": {
-      "const": 1,
-      "description": "Schema version identifier; must be 1."
+      "type": "integer",
+      "enum": [1, 2],
+      "description": "Schema version identifier: 1 for single-level legacy plans, 2 for multi-level and/or site-aware plans."
     },
     "meta": {
       "$ref": "#/$defs/PlanMeta"
@@ -34,11 +35,38 @@
       "maxItems": 400,
       "items": { "$ref": "#/$defs/FurnitureItem" }
     },
+    "stairs": {
+      "type": "array",
+      "maxItems": 40,
+      "default": [],
+      "items": { "$ref": "#/$defs/StairRun" }
+    },
+    "voids": {
+      "type": "array",
+      "maxItems": 40,
+      "default": [],
+      "items": { "$ref": "#/$defs/FloorVoid" }
+    },
     "measurements": {
       "type": "array",
       "maxItems": 100,
       "default": [],
       "items": { "$ref": "#/$defs/MeasurementLine" }
+    },
+    "levels": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "description": "Optional multi-level floor stack. When present, top-level walls/openings/rooms/furniture/stairs/voids mirror the active level.",
+      "items": { "$ref": "#/$defs/FloorLevel" }
+    },
+    "activeLevelId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "site": {
+      "$ref": "#/$defs/SiteTopography"
     }
   },
   "$defs": {
@@ -51,6 +79,11 @@
       "type": "number",
       "minimum": -200,
       "maximum": 200
+    },
+    "SiteCoord": {
+      "type": "number",
+      "minimum": -2500,
+      "maximum": 2500
     },
     "PositiveDim": {
       "type": "number",
@@ -67,9 +100,27 @@
       "maxItems": 2,
       "items": false
     },
+    "SitePoint2D": {
+      "type": "array",
+      "prefixItems": [
+        { "$ref": "#/$defs/SiteCoord" },
+        { "$ref": "#/$defs/SiteCoord" }
+      ],
+      "minItems": 2,
+      "maxItems": 2,
+      "items": false
+    },
     "UnitSystem": {
       "type": "string",
       "enum": ["imperial", "metric"]
+    },
+    "StairShape": {
+      "type": "string",
+      "enum": ["straight", "l-turn", "u-turn"]
+    },
+    "SitePresetId": {
+      "type": "string",
+      "enum": ["flat-lot", "gentle-hillside", "coastal-bluff", "terraced-ridge"]
     },
     "FloorMaterialId": {
       "type": "string",
@@ -197,6 +248,12 @@
         "end": { "$ref": "#/$defs/Point2D" },
         "thicknessM": { "type": "number", "minimum": 0.05, "maximum": 0.8 },
         "heightM": { "type": "number", "minimum": 0.4, "maximum": 8 },
+        "baseElevationM": {
+          "type": "number",
+          "minimum": -10,
+          "maximum": 20,
+          "description": "Optional vertical base offset relative to the level elevation (meters)."
+        },
         "structural": { "type": "boolean", "default": false },
         "exterior": { "type": "boolean", "default": false },
         "finishColor": { "$ref": "#/$defs/HexColor" }
@@ -253,6 +310,83 @@
         "color": { "$ref": "#/$defs/HexColor" }
       }
     },
+    "StairRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "x", "y"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "x": { "$ref": "#/$defs/FiniteCoord" },
+        "y": { "$ref": "#/$defs/FiniteCoord" },
+        "widthM": { "type": "number", "minimum": 0.7, "maximum": 4, "default": 1.0 },
+        "runLengthM": { "type": "number", "minimum": 1.0, "maximum": 12, "default": 3.4 },
+        "riseM": { "type": "number", "minimum": 0.3, "maximum": 6, "default": 2.95 },
+        "rotationDeg": { "type": "number", "minimum": -360, "maximum": 360, "default": 0 },
+        "shape": { "$ref": "#/$defs/StairShape", "default": "straight" },
+        "riserCount": { "type": "integer", "minimum": 2, "maximum": 36, "default": 16 },
+        "connectsToLevelId": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "FloorVoid": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "polygon"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 80 },
+        "polygon": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/Point2D" }
+        }
+      }
+    },
+    "FloorLevel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "index", "elevationM", "walls", "openings", "rooms", "furniture"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "index": { "type": "integer", "minimum": -5, "maximum": 10 },
+        "elevationM": { "type": "number", "minimum": -15, "maximum": 30 },
+        "storyHeightM": { "type": "number", "minimum": 2.1, "maximum": 6, "default": 2.95 },
+        "slabThicknessM": { "type": "number", "minimum": 0.1, "maximum": 0.8, "default": 0.24 },
+        "walls": {
+          "type": "array",
+          "maxItems": 600,
+          "items": { "$ref": "#/$defs/WallSegment" }
+        },
+        "openings": {
+          "type": "array",
+          "maxItems": 400,
+          "items": { "$ref": "#/$defs/Opening" }
+        },
+        "rooms": {
+          "type": "array",
+          "maxItems": 150,
+          "items": { "$ref": "#/$defs/Room" }
+        },
+        "furniture": {
+          "type": "array",
+          "maxItems": 400,
+          "items": { "$ref": "#/$defs/FurnitureItem" }
+        },
+        "stairs": {
+          "type": "array",
+          "maxItems": 40,
+          "default": [],
+          "items": { "$ref": "#/$defs/StairRun" }
+        },
+        "voids": {
+          "type": "array",
+          "maxItems": 40,
+          "default": [],
+          "items": { "$ref": "#/$defs/FloorVoid" }
+        }
+      }
+    },
     "MeasurementLine": {
       "type": "object",
       "additionalProperties": false,
@@ -261,6 +395,144 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 64 },
         "start": { "$ref": "#/$defs/Point2D" },
         "end": { "$ref": "#/$defs/Point2D" }
+      }
+    },
+    "ContourLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "elevationM", "points"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "elevationM": { "type": "number", "minimum": -500, "maximum": 5000 },
+        "isIndex": { "type": "boolean", "default": false },
+        "points": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2000,
+          "items": { "$ref": "#/$defs/SitePoint2D" }
+        }
+      }
+    },
+    "SiteSetbacks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "frontM": { "type": "number", "minimum": 0, "maximum": 50, "default": 6 },
+        "rearM": { "type": "number", "minimum": 0, "maximum": 50, "default": 4.5 },
+        "sideLeftM": { "type": "number", "minimum": 0, "maximum": 50, "default": 3 },
+        "sideRightM": { "type": "number", "minimum": 0, "maximum": 50, "default": 3 },
+        "cliffBufferM": { "type": "number", "minimum": 0, "maximum": 50, "default": 0 }
+      }
+    },
+    "BuildingPlacement": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "offsetX": { "$ref": "#/$defs/SiteCoord", "default": 0 },
+        "offsetY": { "$ref": "#/$defs/SiteCoord", "default": 0 },
+        "rotationDeg": { "type": "number", "minimum": -180, "maximum": 180, "default": 0 },
+        "padElevationM": { "type": "number", "minimum": -200, "maximum": 500, "default": 0 }
+      }
+    },
+    "TerrainGrid": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cols", "rows", "minX", "minY", "maxX", "maxY", "heights"],
+      "properties": {
+        "cols": { "type": "integer", "minimum": 2, "maximum": 200 },
+        "rows": { "type": "integer", "minimum": 2, "maximum": 200 },
+        "minX": { "$ref": "#/$defs/SiteCoord" },
+        "minY": { "$ref": "#/$defs/SiteCoord" },
+        "maxX": { "$ref": "#/$defs/SiteCoord" },
+        "maxY": { "$ref": "#/$defs/SiteCoord" },
+        "heights": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 25000,
+          "items": {
+            "type": ["number", "null"],
+            "minimum": -500,
+            "maximum": 5000
+          }
+        }
+      }
+    },
+    "SiteStats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["areaSqm", "minElevM", "maxElevM", "reliefM", "avgSlopePct", "maxSlopePct", "downhillBearingDeg"],
+      "properties": {
+        "areaSqm": { "type": "number", "minimum": 0 },
+        "minElevM": { "type": "number" },
+        "maxElevM": { "type": "number" },
+        "reliefM": { "type": "number", "minimum": 0 },
+        "avgSlopePct": { "type": "number", "minimum": 0 },
+        "maxSlopePct": { "type": "number", "minimum": 0 },
+        "downhillBearingDeg": { "type": "number", "minimum": 0, "maximum": 360 }
+      }
+    },
+    "SiteTopography": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "sourceKind", "bounds", "grid", "parcelPolygon", "setbacks", "placement", "stats"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sourceKind": { "type": "string", "enum": ["playground", "dwg", "dxf", "json"] },
+        "presetId": { "$ref": "#/$defs/SitePresetId" },
+        "sourceUnits": { "type": "string", "enum": ["m", "ft"], "default": "m" },
+        "northAngleDeg": { "type": "number", "minimum": -180, "maximum": 180, "default": 0 },
+        "datumElevationM": { "type": "number", "minimum": -500, "maximum": 9000, "default": 0 },
+        "originOffset": {
+          "type": "array",
+          "prefixItems": [{ "type": "number" }, { "type": "number" }],
+          "minItems": 2,
+          "maxItems": 2,
+          "items": false
+        },
+        "bounds": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["minX", "minY", "maxX", "maxY"],
+          "properties": {
+            "minX": { "$ref": "#/$defs/SiteCoord" },
+            "minY": { "$ref": "#/$defs/SiteCoord" },
+            "maxX": { "$ref": "#/$defs/SiteCoord" },
+            "maxY": { "$ref": "#/$defs/SiteCoord" }
+          }
+        },
+        "grid": { "$ref": "#/$defs/TerrainGrid" },
+        "parcelPolygon": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 512,
+          "items": { "$ref": "#/$defs/SitePoint2D" }
+        },
+        "roadPolylines": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 500,
+            "items": { "$ref": "#/$defs/SitePoint2D" }
+          }
+        },
+        "contours": {
+          "type": "array",
+          "maxItems": 500,
+          "default": [],
+          "items": { "$ref": "#/$defs/ContourLine" }
+        },
+        "setbacks": { "$ref": "#/$defs/SiteSetbacks" },
+        "buildablePolygon": {
+          "type": "array",
+          "maxItems": 512,
+          "default": [],
+          "items": { "$ref": "#/$defs/SitePoint2D" }
+        },
+        "placement": { "$ref": "#/$defs/BuildingPlacement" },
+        "stats": { "$ref": "#/$defs/SiteStats" }
       }
     }
   }

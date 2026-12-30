@@ -13,7 +13,9 @@ type AuditFilter = 'all' | 'error' | 'warning' | 'pass';
 
 export const AuditTab: React.FC = () => {
   const plan = usePlinthStore((s) => s.plan);
+  const activeLevelId = usePlinthStore((s) => s.activeLevelId);
   const units = usePlinthStore((s) => s.units);
+  const setActiveLevel = usePlinthStore((s) => s.setActiveLevel);
   const setSelection = usePlinthStore((s) => s.setSelection);
   const setUI = usePlinthStore((s) => s.setUI);
   const focus2d = usePlinthStore((s) => s.focus2d);
@@ -43,6 +45,9 @@ export const AuditTab: React.FC = () => {
   }, [findings, filter]);
 
   const handleJump = (f: AuditFinding) => {
+    if (f.levelId && f.levelId !== activeLevelId) {
+      setActiveLevel(f.levelId);
+    }
     if (f.targetRef) {
       setSelection(f.targetRef);
       setUI({ rightPanelTab: 'audit' });
