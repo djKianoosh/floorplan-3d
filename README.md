@@ -8,7 +8,7 @@ A clean-room, zero-backend **site-to-multi-level 2D/3D floorplan studio** built 
   - Drop binary AutoCAD `.dwg` files (parsed lazily client-side via WebAssembly `@mlightcad/libredwg-web` — zero WASM downloaded unless you open a `.dwg`, survey files never leave your device; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) or plain ASCII `.dxf` files (pure MIT TypeScript).
   - Auto-classifies bilingual civil/architectural layers (`terrain`, `contours`, `boundary`, `road`, `ignore`), filters extreme Z outliers, recenters large State Plane coordinates with North-up polarity, rasterizes `3DFACE` TIN meshes (or IDW contours/points), and provides unit override (`m` / `ft`) with a live contour preview.
   - Or start immediately from 4 parametric **Playground Terrains** (`Flat Lot`, `Gentle Hillside`, `Coastal Bluff`, `Terraced Ridge`) with live slope and bearing sliders.
-- **Setbacks, Pad Placement & Live Cut/Fill**: Configure front/rear/side setbacks and downhill cliff buffers, move/rotate the building pad directly across contours (`P`), auto-fit & balance earthworks, and inspect real-time corner `CUT`/`FILL` badges and setback violation markers.
+- **Setbacks, Pad Placement, 3D Excavation & Live Cut/Fill**: Configure front/rear/side setbacks and downhill cliff buffers, move/rotate the building pad directly across contours (`P`), inspect real-time corner `CUT`/`FILL` badges and setback violation markers, and choose between **Seat on Grade** (keeps the lowest level cleanly clear of sloped terrain) and **Balance Cut/Fill** (minimizes net earthworks). Attaching a site automatically seats existing buildings above grade, and the 3D terrain mesh dynamically carves a flat excavated pad (`0.25m` clearance + `2.2m` cut batter) while clipping contour lines inside the footprint so ground never pokes through rooms or walls.
 - **True Multi-Level Stacking, Stairs & Slab Voids**:
   - Backwards-compatible `schemaVersion: 1 | 2` supporting stacked `levels[]` (`B1`, `L1`, `L2`, …), **Add Level Above/Below** (with optional exterior shell copy), split-level `baseElevationM` wall bases, `straight`/`l-turn`/`u-turn` stairs (`S`), and slab cutout voids (`O`).
   - **2D Onion-Skin Underlay** aligns walls, wet walls, and stairwells across stories; **3D Floor Slicing** toggles `All Floors`, `≤ Active`, or `Active Only`.
@@ -70,6 +70,13 @@ See [agent/AGENT_SYSTEM_PROMPT.md](agent/AGENT_SYSTEM_PROMPT.md) and [public/sch
 ## GitHub Pages Deployment
 
 The repo ships with `.github/workflows/deploy-pages.yml` and Vite configured with `base: './'`. Push to `master` or `main` and enable **Settings → Pages → Source: GitHub Actions**.
+
+## Documentation & Roadmap
+
+- [ROADMAP.md](ROADMAP.md) — Post-v2 session plan covering open-air living (balconies, wrap-arounds, outdoor kitchens, open-plan zone dividers), multi-structure sites (`schemaVersion: 3`) with gardens/landscaping, and switchable exterior facade styles with procedural roofs.
+- [PRODUCT.md](PRODUCT.md) — Product scope, capabilities, constraints, and privacy commitments.
+- [DESIGN.md](DESIGN.md) — `Bauhaus Catalogue` visual system, workspace modules, and 3D terrain color ramps.
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — Optional lazy WebAssembly `.dwg` parser GPL-3.0 separation notice.
 
 ## Notes on Estimates & Starter Templates
 
