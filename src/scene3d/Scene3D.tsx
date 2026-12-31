@@ -351,13 +351,18 @@ export const Scene3D: React.FC = () => {
     initialArch.plinthMesh.visible = !initialTerrainVisible;
 
     const initialTerrainSig = computeTerrainSignature(
+      initialState.plan,
       initialState.plan.site,
       initialIsDusk,
       initialState.camera3d.showTerrain,
     );
     let initialTerrainGroup: THREE.Group | null = null;
     if (initialState.plan.site && initialState.camera3d.showTerrain) {
-      initialTerrainGroup = buildTerrain3D(initialState.plan.site, initialIsDusk);
+      initialTerrainGroup = buildTerrain3D(
+        initialState.plan,
+        initialState.plan.site,
+        initialIsDusk,
+      );
       scene.add(initialTerrainGroup);
     }
 
@@ -856,6 +861,7 @@ export const Scene3D: React.FC = () => {
     }
 
     const nextTerrainSig = computeTerrainSignature(
+      plan,
       plan.site,
       isDusk,
       camera3d.showTerrain,
@@ -867,7 +873,7 @@ export const Scene3D: React.FC = () => {
         engine.terrainGroup = null;
       }
       if (plan.site && camera3d.showTerrain) {
-        const nextTerrain = buildTerrain3D(plan.site, isDusk);
+        const nextTerrain = buildTerrain3D(plan, plan.site, isDusk);
         engine.scene.add(nextTerrain);
         engine.terrainGroup = nextTerrain;
       }

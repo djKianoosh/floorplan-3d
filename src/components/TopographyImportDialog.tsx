@@ -15,6 +15,7 @@ import {
 } from '../engine/terrain';
 import { parseDxfText } from '../engine/dxfParser';
 import { parseDwgBuffer } from '../engine/dwgLoader';
+import { suggestOptimalPlacement } from '../engine/sitePlacement';
 import { formatArea, formatLength } from '../engine/units';
 import { usePlinthStore } from '../state/store';
 import type { SiteTopography } from '../schema/plan';
@@ -234,10 +235,18 @@ export const TopographyImportDialog: React.FC = () => {
 
   const handleLoadSite = () => {
     if (!builtResult.site) return;
-    setSite(builtResult.site);
+    const currentPlan = usePlinthStore.getState().plan;
+    const hasBuilding = currentPlan.walls.length > 0 || currentPlan.rooms.length > 0;
+    const seatedSite = hasBuilding
+      ? {
+          ...builtResult.site,
+          placement: suggestOptimalPlacement(currentPlan, builtResult.site),
+        }
+      : builtResult.site;
+    setSite(seatedSite);
     setUI({ rightPanelTab: 'site', rightPanelOpen: true, topoDialogOpen: false });
     triggerFit2d();
-    showToast(`Loaded site topography "${builtResult.site.name}".`, 'success');
+    showToast(`Loaded site topography "${seatedSite.name}".`, 'success');
   };
 
   const setRole = (layerName: string, role: CadLayerRole) => {

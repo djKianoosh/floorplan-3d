@@ -68,11 +68,116 @@ function hashPoints(pts: Point2D[]): number {
   return h >>> 0;
 }
 
+export interface BuildingExcavation {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  excavateY: number;
+  placement: BuildingPlacement;
+}
+
 /**
- * Computes a terrain rebuild signature excluding `site.placement` so dragging/rotating
- * the building pad moves `buildingGroup` smoothly at 60fps without rebuilding the terrain mesh.
+ * Computes the local building footprint rectangle and lowest structural underside
+ * elevation for excavating the 3D terrain mesh cleanly beneath rooms and walls.
+ */
+export function computeBuildingExcavation(
+  plan: PlinthPlan,
+  site: SiteTopography,
+): BuildingExcavation | null {
+  const levels = getPlanLevels(plan);
+  const lowestLevel = levels[0];
+  if (!lowestLevel) return null;
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  const track = (p: Point2D) => {
+    if (p[0] < minX) minX = p[0];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[1] > maxY) maxY = p[1];
+  };
+
+  for (const r of lowestLevel.rooms) {
+    for (const p of r.polygon) track(p);
+  }
+  for (const w of lowestLevel.walls) {
+    track(w.start);
+    track(w.end);
+  }
+  if (!Number.isFinite(minX)) return null;
+
+  const lowestFfl =
+    lowestLevel.rooms.length > 0
+      ? Math.min(0, ...lowestLevel.rooms.map((r) => r.fflOffsetM))
+      : 0;
+  const slabThick = lowestLevel.slabThicknessM ?? 0.24;
+  const excavateY =
+    site.placement.padElevationM + lowestLevel.elevationM + lowestFfl - slabThick - 0.08;
+
+  return {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    excavateY,
+    placement: site.placement,
+  };
+}
+
+/**
+ * Evaluates terrain elevation after carving a flat pad + smooth 2.2m cut batter
+ * slope around the building footprint so dirt never intersects rooms or walls.
+ */
+export function sampleExcavatedTerrainHeight(
+  naturalY: number,
+  wx: number,
+  wy: number,
+  excavation: BuildingExcavation | null,
+): { y: number; cutFactor: number; distOutsidePad: number } {
+  if (!excavation) {
+    return { y: naturalY, cutFactor: 0, distOutsidePad: Infinity };
+  }
+  const [lx, ly] = siteToPlan(wx, wy, excavation.placement);
+  const padClearance = 0.25;
+  const padMinX = excavation.minX - padClearance;
+  const padMaxX = excavation.maxX + padClearance;
+  const padMinY = excavation.minY - padClearance;
+  const padMaxY = excavation.maxY + padClearance;
+
+  const dx = Math.max(padMinX - lx, 0, lx - padMaxX);
+  const dy = Math.max(padMinY - ly, 0, ly - padMaxY);
+  const d = Math.hypot(dx, dy);
+
+  if (d <= 0) {
+    const isCut = naturalY > excavation.excavateY;
+    return {
+      y: Math.min(naturalY, excavation.excavateY),
+      cutFactor: isCut ? 1 : 0,
+      distOutsidePad: 0,
+    };
+  }
+
+  const batterWidth = 2.2;
+  if (d < batterWidth && naturalY > excavation.excavateY) {
+    const t = d / batterWidth;
+    const s = t * t * (3 - 2 * t);
+    const y = excavation.excavateY + (naturalY - excavation.excavateY) * s;
+    return { y, cutFactor: 1 - s, distOutsidePad: d };
+  }
+
+  return { y: naturalY, cutFactor: 0, distOutsidePad: d };
+}
+
+/**
+ * Computes a terrain rebuild signature including building pad excavation bounds
+ * and placement so moving or re-grading the pad smoothly re-excavates the mesh.
  */
 export function computeTerrainSignature(
+  plan: PlinthPlan,
   site: SiteTopography | undefined,
   isDusk: boolean,
   showTerrain: boolean,
@@ -86,6 +191,10 @@ export function computeTerrainSignature(
     .map((c) => `${c.id}:${c.isIndex ? 1 : 0}:${c.elevationM.toFixed(2)}:${hashPoints(c.points)}`)
     .join(',');
   const roadHash = (site.roadPolylines ?? []).map((r) => hashPoints(r)).join(',');
+  const exc = computeBuildingExcavation(plan, site);
+  const excSig = exc
+    ? `${exc.minX.toFixed(2)},${exc.minY.toFixed(2)},${exc.maxX.toFixed(2)},${exc.maxY.toFixed(2)},${exc.excavateY.toFixed(2)}@${exc.placement.offsetX.toFixed(2)},${exc.placement.offsetY.toFixed(2)},${exc.placement.rotationDeg.toFixed(1)}`
+    : 'none';
   return [
     site.id,
     isDusk ? 'dusk' : 'day',
@@ -95,12 +204,20 @@ export function computeTerrainSignature(
     buildHash,
     contourSig,
     roadHash,
+    excSig,
   ].join('|');
 }
 
-function sampleSiteY(site: SiteTopography, x: number, y: number, fallbackY: number): number {
+function sampleSiteY(
+  site: SiteTopography,
+  x: number,
+  y: number,
+  fallbackY: number,
+  excavation: BuildingExcavation | null = null,
+): number {
   const h = sampleTerrainHeight(site, x, y);
-  return h !== null && Number.isFinite(h) ? h : fallbackY;
+  const naturalY = h !== null && Number.isFinite(h) ? h : fallbackY;
+  return sampleExcavatedTerrainHeight(naturalY, x, y, excavation).y;
 }
 
 function subdividePolyline3D(
@@ -110,6 +227,7 @@ function subdividePolyline3D(
   fallbackY: number,
   closed: boolean,
   maxStepM = 1.25,
+  excavation: BuildingExcavation | null = null,
 ): THREE.Vector3[] {
   if (pts.length === 0) return [];
   const out: THREE.Vector3[] = [];
@@ -124,7 +242,13 @@ function subdividePolyline3D(
       const t = s / steps;
       const x = a[0] + (b[0] - a[0]) * t;
       const y = a[1] + (b[1] - a[1]) * t;
-      out.push(new THREE.Vector3(x, sampleSiteY(site, x, y, fallbackY) + yOffset, y));
+      out.push(
+        new THREE.Vector3(
+          x,
+          sampleSiteY(site, x, y, fallbackY, excavation) + yOffset,
+          y,
+        ),
+      );
     }
   }
 
@@ -132,7 +256,7 @@ function subdividePolyline3D(
   out.push(
     new THREE.Vector3(
       last[0],
-      sampleSiteY(site, last[0], last[1], fallbackY) + yOffset,
+      sampleSiteY(site, last[0], last[1], fallbackY, excavation) + yOffset,
       last[1],
     ),
   );
@@ -208,7 +332,11 @@ function buildGroundRibbon(
  * Builds the 3D sculpted terrain mesh, draped contour lines, parcel ribbon,
  * dashed buildable setback envelope, and muted road polylines.
  */
-export function buildTerrain3D(site: SiteTopography, isDusk: boolean): THREE.Group {
+export function buildTerrain3D(
+  plan: PlinthPlan,
+  site: SiteTopography,
+  isDusk: boolean,
+): THREE.Group {
   const group = new THREE.Group();
   group.name = 'plinth-terrain';
 
@@ -226,8 +354,10 @@ export function buildTerrain3D(site: SiteTopography, isDusk: boolean): THREE.Gro
   const lowColor = new THREE.Color(isDusk ? '#293439' : '#c9cfbe');
   const midColor = new THREE.Color(isDusk ? '#343f44' : '#d5cbb8');
   const highColor = new THREE.Color(isDusk ? '#444846' : '#bfa98f');
+  const cutColor = new THREE.Color(isDusk ? '#3a3d3f' : '#b9ae9c');
   const tmpColor = new THREE.Color();
 
+  const excavation = computeBuildingExcavation(plan, site);
   const minElev = stats.minElevM;
   const elevSpan = Math.max(0.05, stats.maxElevM - minElev);
 
@@ -238,18 +368,24 @@ export function buildTerrain3D(site: SiteTopography, isDusk: boolean): THREE.Gro
       const wx = grid.minX + c * dx;
       const h = grid.heights[idx];
       const isOk = h !== null && h !== undefined && Number.isFinite(h);
-      const yVal = isOk ? h : minElev;
+      const naturalY = isOk ? h : minElev;
+      const graded = isOk
+        ? sampleExcavatedTerrainHeight(naturalY, wx, wy, excavation)
+        : { y: minElev, cutFactor: 0, distOutsidePad: Infinity };
 
       positions[idx * 3] = wx;
-      positions[idx * 3 + 1] = yVal;
+      positions[idx * 3 + 1] = graded.y;
       positions[idx * 3 + 2] = wy;
       valid[idx] = isOk ? 1 : 0;
 
-      const t = Math.max(0, Math.min(1, (yVal - minElev) / elevSpan));
+      const t = Math.max(0, Math.min(1, (naturalY - minElev) / elevSpan));
       if (t <= 0.5) {
         tmpColor.copy(lowColor).lerp(midColor, t * 2);
       } else {
         tmpColor.copy(midColor).lerp(highColor, (t - 0.5) * 2);
+      }
+      if (graded.cutFactor > 0.05) {
+        tmpColor.lerp(cutColor, graded.cutFactor * 0.72);
       }
       colors[idx * 3] = tmpColor.r;
       colors[idx * 3 + 1] = tmpColor.g;
@@ -304,7 +440,7 @@ export function buildTerrain3D(site: SiteTopography, isDusk: boolean): THREE.Gro
   terrainMesh.castShadow = true;
   group.add(terrainMesh);
 
-  // Draped contour lines
+  // Draped contour lines (clipped cleanly outside the excavated building footprint)
   const indexPositions: number[] = [];
   const minorPositions: number[] = [];
   for (const contour of site.contours) {
@@ -316,11 +452,18 @@ export function buildTerrain3D(site: SiteTopography, isDusk: boolean): THREE.Gro
       contour.elevationM,
       false,
       1.6,
+      excavation,
     );
     const target = contour.isIndex ? indexPositions : minorPositions;
     for (let i = 0; i < draped.length - 1; i++) {
       const a = draped[i]!;
       const b = draped[i + 1]!;
+      if (excavation) {
+        const mx = (a.x + b.x) * 0.5;
+        const mz = (a.z + b.z) * 0.5;
+        const check = sampleExcavatedTerrainHeight(0, mx, mz, excavation);
+        if (check.distOutsidePad <= 0.15) continue;
+      }
       target.push(a.x, a.y, a.z, b.x, b.y, b.z);
     }
   }
@@ -503,7 +646,9 @@ export function buildFoundationSkirt(
   }
 
   const minTerrainUnderPad = sampleMinTerrainUnderLowestLevel(lowestLevel, site);
-  const worldBotY = minTerrainUnderPad - 1.2;
+  const excavation = computeBuildingExcavation(plan, site);
+  const worldBotY =
+    Math.min(minTerrainUnderPad, excavation ? excavation.excavateY : minTerrainUnderPad) - 1.0;
   const padElev = site.placement.padElevationM;
   const slabThick = lowestLevel.slabThicknessM ?? 0.24;
 

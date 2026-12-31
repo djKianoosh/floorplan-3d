@@ -43,6 +43,7 @@ export interface CutFillAnalysis {
   cutVolumeM3: number;
   fillVolumeM3: number;
   balancedPadElevationM: number;
+  recommendedPadElevationM: number;
   walkoutRecommended: boolean;
   retainingWallRecommended: boolean;
   setbackViolations: SetbackViolation[];
@@ -130,6 +131,7 @@ function sampleFootprintElevationStats(
   bounds: Bounds2D,
   placement: BuildingPlacement,
   site: SiteTopography,
+  lowestFloorOffsetM: number,
 ): {
   minTerrainZ: number;
   maxTerrainZ: number;
@@ -150,7 +152,7 @@ function sampleFootprintElevationStats(
   const dy = height / ny;
   const cellArea = dx * dy;
 
-  const padZ = placement.padElevationM;
+  const padZ = placement.padElevationM + lowestFloorOffsetM;
   let minTerrainZ = Infinity;
   let maxTerrainZ = -Infinity;
   let sumZ = 0;
@@ -215,6 +217,19 @@ function sampleFootprintElevationStats(
 /* Cut/Fill & Setback Analysis                                                */
 /* -------------------------------------------------------------------------- */
 
+function computeRecommendedPadElevation(
+  minTerrainZ: number,
+  maxTerrainZ: number,
+  lowestFloorOffsetM: number,
+): number {
+  if (lowestFloorOffsetM < -0.5) {
+    // Walk-out lower level: daylight lower floor above downslope grade while keeping main level near upslope grade
+    return round3(Math.max(minTerrainZ - lowestFloorOffsetM + 0.12, maxTerrainZ - 0.35));
+  }
+  // Standard above-grade residence: clear upslope grade cleanly so zero rooms sit buried
+  return round3(maxTerrainZ - lowestFloorOffsetM + 0.15);
+}
+
 /**
  * Computes terrain cut/fill volumes, corner elevation deltas, walk-out / retaining wall
  * recommendations, and exact setback violations across all building levels.
@@ -224,8 +239,16 @@ export function analyzeCutFill(
   site: SiteTopography,
 ): CutFillAnalysis {
   const levels = getPlanLevels(plan);
+  const lowestLevel = levels[0];
+  const lowestFloorOffsetM = lowestLevel ? lowestLevel.elevationM : 0;
+  const padBaseZ = site.placement.padElevationM + lowestFloorOffsetM;
   const bounds = computeMultiLevelBounds(plan);
-  const stats = sampleFootprintElevationStats(bounds, site.placement, site);
+  const stats = sampleFootprintElevationStats(
+    bounds,
+    site.placement,
+    site,
+    lowestFloorOffsetM,
+  );
 
   const cornerDefs: Array<{ label: string; pt: Point2D }> = [
     { label: 'NW', pt: [bounds.minX, bounds.minY] },
@@ -242,7 +265,7 @@ export function analyzeCutFill(
       label,
       pointSite,
       terrainZ,
-      deltaM: round3(terrainZ - site.placement.padElevationM),
+      deltaM: round3(terrainZ - padBaseZ),
     };
   });
 
@@ -276,6 +299,13 @@ export function analyzeCutFill(
   const walkoutRecommended = slopeDiff >= 2.2 && levels.length === 1;
   const retainingWallRecommended = stats.maxCutM >= 1.0;
 
+  const balancedPadElevationM = round3(stats.avgTerrainZ - lowestFloorOffsetM);
+  const recommendedPadElevationM = computeRecommendedPadElevation(
+    stats.minTerrainZ,
+    stats.maxTerrainZ,
+    lowestFloorOffsetM,
+  );
+
   return {
     minTerrainZ: stats.minTerrainZ,
     maxTerrainZ: stats.maxTerrainZ,
@@ -284,7 +314,8 @@ export function analyzeCutFill(
     maxFillM: stats.maxFillM,
     cutVolumeM3: stats.cutVolumeM3,
     fillVolumeM3: stats.fillVolumeM3,
-    balancedPadElevationM: stats.avgTerrainZ,
+    balancedPadElevationM,
+    recommendedPadElevationM,
     walkoutRecommended,
     retainingWallRecommended,
     setbackViolations,
@@ -295,12 +326,15 @@ export function analyzeCutFill(
 
 /**
  * Centers the building bounding box on the buildable envelope centroid and computes
- * a balanced average pad elevation while preserving existing building rotation.
+ * an above-grade / daylighted walk-out pad elevation while preserving existing rotation.
  */
 export function suggestOptimalPlacement(
   plan: PlinthPlan,
   site: SiteTopography,
 ): BuildingPlacement {
+  const levels = getPlanLevels(plan);
+  const lowestLevel = levels[0];
+  const lowestFloorOffsetM = lowestLevel ? lowestLevel.elevationM : 0;
   const bounds = computeMultiLevelBounds(plan);
   const planCx = (bounds.minX + bounds.maxX) * 0.5;
   const planCy = (bounds.minY + bounds.maxY) * 0.5;
@@ -321,9 +355,18 @@ export function suggestOptimalPlacement(
     padElevationM: site.placement.padElevationM,
   };
 
-  const sampled = sampleFootprintElevationStats(bounds, centered, site);
+  const sampled = sampleFootprintElevationStats(
+    bounds,
+    centered,
+    site,
+    lowestFloorOffsetM,
+  );
   return {
     ...centered,
-    padElevationM: sampled.avgTerrainZ,
+    padElevationM: computeRecommendedPadElevation(
+      sampled.minTerrainZ,
+      sampled.maxTerrainZ,
+      lowestFloorOffsetM,
+    ),
   };
 }

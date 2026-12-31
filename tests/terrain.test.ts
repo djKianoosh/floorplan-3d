@@ -15,12 +15,19 @@ import {
   generatePlaygroundSite,
   sampleTerrainHeight,
 } from '../src/engine/terrain';
+import { auditFloorplan } from '../src/engine/audit';
 import {
   PlinthPlanSchema,
   SITE_PRESET_IDS,
   SiteTopographySchema,
+  getPlanLevels,
   type PlinthPlan,
 } from '../src/schema/plan';
+import {
+  computeBuildingExcavation,
+  sampleExcavatedTerrainHeight,
+} from '../src/scene3d/terrain3d';
+import { STARTER_PLANS } from '../src/templates/presets';
 
 /**
  * Builds a synthetic ASCII DXF string containing:
@@ -333,5 +340,91 @@ describe('terrain, dxfParser, sitePlacement & progressiveGenerator', () => {
     expect(PlinthPlanSchema.safeParse(twoStoryWalkout).success).toBe(true);
     expect(twoStoryWalkout.levels?.length).toBeGreaterThanOrEqual(2);
     expect(twoStoryWalkout.levels!.some((l) => (l.stairs ?? []).length > 0)).toBe(true);
+  });
+
+  it('seats generated 1-story plans above upslope grade and walk-outs flush above downslope grade', () => {
+    const hillSite = generatePlaygroundSite('coastal-bluff', {
+      widthM: 36,
+      depthM: 32,
+      slopePct: 22,
+    });
+
+    const single = generateProgressivePlanOnSite(
+      hillSite,
+      {
+        bedrooms: 2,
+        bathrooms: 2,
+        stories: 1,
+        includeWalkout: false,
+        includeTerrace: true,
+        includeResilience: false,
+      },
+      'imperial',
+    );
+    const singleCf = analyzeCutFill(single, single.site!);
+    const singleBaseY =
+      single.site!.placement.padElevationM + getPlanLevels(single)[0]!.elevationM;
+    expect(singleBaseY).toBeGreaterThanOrEqual(singleCf.maxTerrainZ);
+
+    const walkout = generateProgressivePlanOnSite(
+      hillSite,
+      {
+        bedrooms: 3,
+        bathrooms: 2,
+        stories: 2,
+        includeWalkout: true,
+        includeTerrace: true,
+        includeResilience: true,
+      },
+      'imperial',
+    );
+    const walkoutCf = analyzeCutFill(walkout, walkout.site!);
+    const walkoutBaseY =
+      walkout.site!.placement.padElevationM + getPlanLevels(walkout)[0]!.elevationM;
+    expect(walkoutBaseY).toBeGreaterThanOrEqual(walkoutCf.minTerrainZ);
+  });
+
+  it('seats Hillside Walk-Out Villa starter template daylighting above downslope grade', () => {
+    const villa = STARTER_PLANS.find((p) => p.meta.id === 'tpl-hillside-walkout')!;
+    expect(villa.site).toBeDefined();
+    const cf = analyzeCutFill(villa, villa.site!);
+    const lowerBaseY =
+      villa.site!.placement.padElevationM + getPlanLevels(villa)[0]!.elevationM;
+    expect(lowerBaseY).toBeGreaterThanOrEqual(cf.minTerrainZ);
+    expect(cf.setbackViolations.length).toBe(0);
+    expect(auditFloorplan(villa).filter((f) => f.severity === 'error').length).toBe(0);
+  });
+
+  it('excavates 3D terrain vertices strictly below slab underside inside building footprint', () => {
+    const steepSite = generatePlaygroundSite('coastal-bluff', {
+      widthM: 36,
+      depthM: 30,
+      slopePct: 26,
+    });
+    const house = makeTestHouse(12, 10);
+    // Intentionally bury pad deep into the hillside
+    steepSite.placement = {
+      offsetX: -6,
+      offsetY: -5,
+      rotationDeg: 12,
+      padElevationM: steepSite.stats.minElevM + 0.5,
+    };
+    const exc = computeBuildingExcavation(house, steepSite);
+    expect(exc).not.toBeNull();
+
+    // Test grid points strictly inside the rotated footprint
+    for (const [lx, ly] of [
+      [1, 1],
+      [6, 5],
+      [11, 9],
+      [1, 9],
+      [11, 1],
+    ] as Array<[number, number]>) {
+      const [wx, wy] = transformPlanToSite([lx, ly], steepSite.placement);
+      const naturalY = sampleTerrainHeight(steepSite, wx, wy) ?? steepSite.stats.maxElevM;
+      const graded = sampleExcavatedTerrainHeight(naturalY, wx, wy, exc);
+      expect(graded.y).toBeLessThanOrEqual(exc!.excavateY + 1e-6);
+      expect(graded.distOutsidePad).toBe(0);
+    }
   });
 });

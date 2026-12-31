@@ -1335,9 +1335,9 @@ export function generateProgressivePlanOnSite(
     activeLevelId,
   );
 
-  // Balance pad elevation against terrain under the placed footprint
+  // Seat pad cleanly above grade (or daylighting lower walk-out level)
   const cutFill = analyzeCutFill(draft, siteCopy);
-  siteCopy.placement.padElevationM = cutFill.balancedPadElevationM;
+  siteCopy.placement.padElevationM = cutFill.recommendedPadElevationM;
   draft.site = siteCopy;
 
   return PlinthPlanSchema.parse(draft);

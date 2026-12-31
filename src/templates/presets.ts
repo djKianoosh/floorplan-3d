@@ -6,6 +6,7 @@ import {
   type UnitSystem,
 } from '../schema/plan';
 import { generatePlaygroundSite } from '../engine/terrain';
+import { suggestOptimalPlacement } from '../engine/sitePlacement';
 
 const NOW = '2026-12-22T15:30:00.000Z';
 
@@ -599,7 +600,7 @@ const hillsideMainLevel: FloorLevel = {
   ],
 };
 
-const hillsideWalkoutVilla: PlinthPlan = syncActiveLevelFields(
+const hillsideWalkoutVillaRaw: PlinthPlan = syncActiveLevelFields(
   {
     schemaVersion: 2,
     meta: {
@@ -628,6 +629,14 @@ const hillsideWalkoutVilla: PlinthPlan = syncActiveLevelFields(
   },
   'hw_lvl_main',
 );
+
+const hillsideWalkoutVilla: PlinthPlan = {
+  ...hillsideWalkoutVillaRaw,
+  site: {
+    ...hillsideSite,
+    placement: suggestOptimalPlacement(hillsideWalkoutVillaRaw, hillsideSite),
+  },
+};
 
 export const STARTER_PLANS: readonly PlinthPlan[] = [
   courtyardStudioLoft,

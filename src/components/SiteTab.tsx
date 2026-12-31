@@ -159,7 +159,11 @@ export const SiteTab: React.FC = () => {
   }, [plan, site]);
 
   const handleLoadPreset = (presetId: SitePresetId) => {
-    const nextSite = generatePlaygroundSite(presetId);
+    const rawSite = generatePlaygroundSite(presetId);
+    const hasBuilding = plan.walls.length > 0 || plan.rooms.length > 0;
+    const nextSite = hasBuilding
+      ? { ...rawSite, placement: suggestOptimalPlacement(plan, rawSite) }
+      : rawSite;
     setSite(nextSite);
     setSlopeDraft(Math.round(nextSite.stats.avgSlopePct * 2) / 2);
     setBearingDraft(Math.round(nextSite.stats.downhillBearingDeg));
@@ -178,13 +182,23 @@ export const SiteTab: React.FC = () => {
       site.setbacks,
       regenerated.stats.downhillBearingDeg,
     );
-    const updatedSite = {
+    const baseUpdated = {
       ...regenerated,
       id: site.id,
       setbacks: { ...site.setbacks },
       buildablePolygon: nextBuildable,
       placement: { ...site.placement },
     };
+    const hasBuilding = plan.walls.length > 0 || plan.rooms.length > 0;
+    const updatedSite = hasBuilding
+      ? {
+          ...baseUpdated,
+          placement: {
+            ...baseUpdated.placement,
+            padElevationM: analyzeCutFill(plan, baseUpdated).recommendedPadElevationM,
+          },
+        }
+      : baseUpdated;
     if (commit) {
       setSite(updatedSite);
     } else {
@@ -212,6 +226,15 @@ export const SiteTab: React.FC = () => {
     updateSitePlacement(optimal, true);
     triggerFit2d();
     showToast('Centered footprint inside buildable envelope.', 'success');
+  };
+
+  const handleSeatOnGrade = () => {
+    if (!site || !cutFill) return;
+    updateSitePlacement({ padElevationM: cutFill.recommendedPadElevationM }, true);
+    showToast(
+      `Seated pad on grade at ${formatLength(cutFill.recommendedPadElevationM, units)}.`,
+      'success',
+    );
   };
 
   const handleBalanceCutFill = () => {
@@ -536,14 +559,26 @@ export const SiteTab: React.FC = () => {
               Auto-Fit
             </button>
           </div>
-          <button
-            type="button"
-            className="ui-btn ui-btn-block"
-            onClick={handleBalanceCutFill}
-          >
-            <Scale size={13} strokeWidth={1.65} />
-            Balance Cut &amp; Fill
-          </button>
+          <div className="site-action-row">
+            <button
+              type="button"
+              className="ui-btn"
+              onClick={handleSeatOnGrade}
+              title="Set pad elevation cleanly above grade (or daylighting walk-out level)"
+            >
+              <CheckCircle2 size={13} strokeWidth={1.65} />
+              Seat on Grade
+            </button>
+            <button
+              type="button"
+              className="ui-btn"
+              onClick={handleBalanceCutFill}
+              title="Match average cut and fill earthworks datum"
+            >
+              <Scale size={13} strokeWidth={1.65} />
+              Balance Cut/Fill
+            </button>
+          </div>
 
           <div className="site-analysis-card">
             <div className="site-badge-row">
